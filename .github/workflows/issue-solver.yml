@@ -9,6 +9,16 @@ on:
         description: 'Issue number to solve'
         required: true
         type: number
+      model:
+        description: 'Gemini model to use'
+        required: false
+        type: choice
+        default: 'gemini-4-neon-high'
+        options:
+          - gemini-4-neon-high
+          - gemini-4-neon-medium
+          - gemini-4-carbon-high
+          - gemini-4-carbon-medium
 
 permissions:
   contents: write
@@ -48,6 +58,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
           INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+          AGENT_MODEL: ${{ inputs.model || 'gemini-4-neon-high' }}
         run: |
           ISSUE_NUM="${EVENT_ISSUE_NUMBER:-$INPUT_ISSUE_NUMBER}"
           echo "issue_number=${ISSUE_NUM}" >> "$GITHUB_OUTPUT"
@@ -72,13 +83,14 @@ jobs:
           git checkout -B "$BRANCH_NAME"
 
           gh issue comment "$ISSUE_NUM" --body "🤖 **AI Issue Solver started!**
-          Working on this issue inside the isolated \`antigravity-esp32-sandbox\` container on self-hosted runner \`$RUNNER_NAME\` (branch: \`${BRANCH_NAME}\`)."
+          Working on this issue inside the isolated \`antigravity-esp32-sandbox\` container on self-hosted runner \`$RUNNER_NAME\` (branch: \`${BRANCH_NAME}\`, model: \`${AGENT_MODEL}\`)."
 
       - name: Solve issue & run tests in Docker container
         env:
           ISSUE_NUM: ${{ steps.issue.outputs.issue_number }}
           ISSUE_TITLE: ${{ steps.issue.outputs.issue_title }}
           ISSUE_BODY: ${{ steps.issue.outputs.issue_body }}
+          AGENT_MODEL: ${{ inputs.model || 'gemini-4-neon-high' }}
         run: |
           HOST_UID=$(id -u)
           HOST_GID=$(id -g)
@@ -91,6 +103,7 @@ jobs:
             -e ISSUE_NUM \
             -e ISSUE_TITLE \
             -e ISSUE_BODY \
+            -e AGENT_MODEL \
             -e HOST_UID \
             -e HOST_GID \
             -w /workspace \
@@ -116,8 +129,8 @@ jobs:
               5. Fix any compiler or test errors until all unit tests and firmware builds succeed.
               6. Do NOT run git commit or git push (the GitHub Actions workflow handles committing and pushing)."
 
-              echo "=== Starting Antigravity Agent ==="
-              agy --dangerously-skip-permissions --print "$PROMPT"
+              echo "=== Starting Antigravity Agent (model: ${AGENT_MODEL}) ==="
+              agy --model "$AGENT_MODEL" --dangerously-skip-permissions --print "$PROMPT"
 
               echo "=== Final Verification: Native Unit Tests ==="
               pio test -e native -v
@@ -133,6 +146,7 @@ jobs:
           ISSUE_NUM: ${{ steps.issue.outputs.issue_number }}
           ISSUE_TITLE: ${{ steps.issue.outputs.issue_title }}
           BRANCH_NAME: ${{ steps.issue.outputs.branch_name }}
+          AGENT_MODEL: ${{ inputs.model || 'gemini-4-neon-high' }}
         run: |
           if [ -z "$(git status --porcelain)" ]; then
             echo "No file changes detected."
@@ -150,7 +164,7 @@ jobs:
           Closes #${ISSUE_NUM}
 
           ### Verification Summary
-          - ✅ Code changes generated inside isolated Docker sandbox (\`antigravity-esp32-sandbox:latest\`)
+          - ✅ Code changes generated inside isolated Docker sandbox (\`antigravity-esp32-sandbox:latest\`) using model \`${AGENT_MODEL}\`
           - ✅ Native unit tests (\`pio test -e native -v\`) passed
           - ✅ Firmware builds for \`esp32-c3\` and \`esp32-s3\` succeeded
           EOF

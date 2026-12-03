@@ -296,7 +296,8 @@ void MqttHandler::sendState()
 
         if (m_clientHandle != nullptr && m_isConnectedState)
         {
-            esp_mqtt_client_publish(m_clientHandle, configManager.m_mqttTopic.c_str(), jsonString, 0, 0, 0);
+            // Publish with QoS 1 and retain=1 so Home Assistant restores the last reading on restart
+            esp_mqtt_client_publish(m_clientHandle, configManager.m_mqttTopic.c_str(), jsonString, 0, 1, 1);
         }
 
         cJSON_free(jsonString);

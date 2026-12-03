@@ -211,6 +211,8 @@ void test_send_state_publishes_json_and_clears_data(void)
 
     TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages.size());
     TEST_ASSERT_EQUAL_STRING("ultraheat/state", g_publishedMqttMessages[0].topic.c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages[0].qos);
+    TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages[0].retain);
 
     cJSON *payloadDoc = cJSON_Parse(g_publishedMqttMessages[0].data.c_str());
     TEST_ASSERT_NOT_NULL(payloadDoc);
@@ -293,12 +295,16 @@ void test_send_update_state_and_empty_state(void)
     cJSON_AddNumberToObject(meterT550.getJsonData(), "6.8", 1.5);
     triggerMqttPublish();
     TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages.size());
+    TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages[0].qos);
+    TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages[0].retain);
 
     // Publish firmware update state
     g_publishedMqttMessages.clear();
     testMqttHandler->sendUpdateState("v1.2.0", "https://github.com/example/release", "Release v1.2.0");
     TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages.size());
     TEST_ASSERT_EQUAL_STRING("ultraheat/update/state", g_publishedMqttMessages[0].topic.c_str());
+    TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages[0].qos);
+    TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages[0].retain);
 
     cJSON *doc = cJSON_Parse(g_publishedMqttMessages[0].data.c_str());
     TEST_ASSERT_NOT_NULL(doc);

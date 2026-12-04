@@ -416,6 +416,50 @@ void test_mqtt_error_null_event_and_null_error_handle(void)
     TEST_ASSERT_EQUAL_STRING("[MQTT] Error occurred (no error details)\r\n", g_telnetMessages[0].c_str());
 }
 
+void test_mqtt_connect_publishes_current_firmware_update_state(void)
+{
+    g_publishedMqttMessages.clear();
+
+    esp_mqtt_event_t connEvent = {};
+    connEvent.event_id = MQTT_EVENT_CONNECTED;
+    MqttHandler::mqttEventHandler(testMqttHandler, nullptr, MQTT_EVENT_CONNECTED, &connEvent);
+
+    // 25 auto-discovery messages + 1 current firmware update state message
+    TEST_ASSERT_EQUAL_INT(26, g_publishedMqttMessages.size());
+
+    const PublishedMqttMessage &lastMsg = g_publishedMqttMessages.back();
+    TEST_ASSERT_EQUAL_STRING("ultraheat/update/state", lastMsg.topic.c_str());
+    TEST_ASSERT_EQUAL_INT(1, lastMsg.qos);
+    TEST_ASSERT_EQUAL_INT(1, lastMsg.retain);
+
+    cJSON *doc = cJSON_Parse(lastMsg.data.c_str());
+    TEST_ASSERT_NOT_NULL(doc);
+
+    const esp_app_desc_t *appDesc = esp_app_get_description();
+    cJSON *installedItem = cJSON_GetObjectItem(doc, "installed_version");
+    cJSON *latestItem = cJSON_GetObjectItem(doc, "latest_version");
+    TEST_ASSERT_NOT_NULL(installedItem);
+    TEST_ASSERT_NOT_NULL(latestItem);
+    TEST_ASSERT_EQUAL_STRING(appDesc->version, installedItem->valuestring);
+    TEST_ASSERT_EQUAL_STRING(appDesc->version, latestItem->valuestring);
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(doc, "release_url"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(doc, "title"));
+
+    cJSON_Delete(doc);
+}
+
+void test_send_update_state_ignored_when_disconnected(void)
+{
+    esp_mqtt_event_t discEvent = {};
+    discEvent.event_id = MQTT_EVENT_DISCONNECTED;
+    MqttHandler::mqttEventHandler(testMqttHandler, nullptr, MQTT_EVENT_DISCONNECTED, &discEvent);
+    TEST_ASSERT_FALSE(testMqttHandler->isConnected());
+
+    g_publishedMqttMessages.clear();
+    testMqttHandler->sendUpdateState("v2.0.0", "https://github.com/example/release", "Release v2.0.0");
+    TEST_ASSERT_EQUAL_INT(0, g_publishedMqttMessages.size());
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -435,5 +479,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_mqtt_error_connection_refused_logs_to_telnet);
     RUN_TEST(test_mqtt_error_tcp_transport_and_other_types);
     RUN_TEST(test_mqtt_error_null_event_and_null_error_handle);
+    RUN_TEST(test_mqtt_connect_publishes_current_firmware_update_state);
+    RUN_TEST(test_send_update_state_ignored_when_disconnected);
     return UNITY_END();
 }

@@ -39,3 +39,6 @@ Desktop.ini
 
 # Web flasher local binaries
 docs/*.bin
+
+# Generated local code coverage badge
+docs/coverage.svg

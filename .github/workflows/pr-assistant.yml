@@ -1,0 +1,227 @@
+name: AI PR Assistant (Self-Hosted ESP32 Sandbox)
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  assist-pr:
+    name: Assist PR in ESP32 Sandbox
+    # Only run on Pull Request comments by 'nickelbert' starting with '/ai'
+    if: >
+      github.event.issue.pull_request != null &&
+      github.actor == 'nickelbert' &&
+      startsWith(github.event.comment.body, '/ai')
+    runs-on: self-hosted
+    timeout-minutes: 45
+
+    steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Fetch PR details, checkout branch & check merge status
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUM: ${{ github.event.issue.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          AGENT_MODEL: gemini-4-neon-high
+        run: |
+          PR_STATE=$(gh pr view "$PR_NUM" --json state -q .state)
+          if [ "$PR_STATE" != "OPEN" ]; then
+            gh pr comment "$PR_NUM" --body "⚠️ PR #${PR_NUM} is not open (state: \`${PR_STATE}\`). Skipping AI PR Assistant."
+            exit 1
+          fi
+
+          IS_CROSS_REPO=$(gh pr view "$PR_NUM" --json isCrossRepository -q .isCrossRepository)
+          if [ "$IS_CROSS_REPO" = "true" ]; then
+            gh pr comment "$PR_NUM" --body "⚠️ Cross-repository (fork) PRs are not supported by the AI PR Assistant."
+            exit 1
+          fi
+
+          HEAD_REF=$(gh pr view "$PR_NUM" --json headRefName -q .headRefName)
+          BASE_REF=$(gh pr view "$PR_NUM" --json baseRefName -q .baseRefName)
+          MERGEABLE=$(gh pr view "$PR_NUM" --json mergeable -q .mergeable)
+          PR_TITLE=$(gh pr view "$PR_NUM" --json title -q .title)
+
+          # Strip leading '/ai' prefix from the comment
+          INSTRUCTION=$(printf '%s' "$COMMENT_BODY" | sed -E 's/^[[:space:]]*\/[aA][iI][[:space:]]*//')
+          if [ -z "$INSTRUCTION" ]; then
+            INSTRUCTION="Merge latest ${BASE_REF} into this branch and resolve any merge conflicts."
+          fi
+
+          git config user.name "vertomomentum-ai-worker[bot]"
+          git config user.email "347802039+vertomomentum-ai-worker[bot]@users.noreply.github.com"
+
+          git fetch origin "$HEAD_REF" "$BASE_REF"
+          git checkout -B "$HEAD_REF" "origin/$HEAD_REF"
+          REMOTE_SHA=$(git rev-parse "origin/$HEAD_REF")
+
+          # Check if we should merge base branch (either PR is conflicting or user asked to merge/rebase/update/resolve conflicts)
+          SHOULD_MERGE="false"
+          if [ "$MERGEABLE" = "CONFLICTING" ] || printf '%s' "$INSTRUCTION" | grep -qiE '(rebase|merge|conflict|konflikt|update|sync|main)'; then
+            SHOULD_MERGE="true"
+          fi
+
+          CONFLICTED_FILES=""
+          if [ "$SHOULD_MERGE" = "true" ]; then
+            echo "=== Merging origin/${BASE_REF} into ${HEAD_REF} ==="
+            git merge --no-edit "origin/${BASE_REF}" || true
+            CONFLICTED_FILES=$(git diff --name-only --diff-filter=U || true)
+          fi
+
+          {
+            echo "pr_number=${PR_NUM}"
+            echo "head_ref=${HEAD_REF}"
+            echo "base_ref=${BASE_REF}"
+            echo "remote_sha=${REMOTE_SHA}"
+            echo "should_merge=${SHOULD_MERGE}"
+            echo "pr_title<<EOF_TITLE"
+            echo "$PR_TITLE"
+            echo "EOF_TITLE"
+            echo "instruction<<EOF_INSTR"
+            echo "$INSTRUCTION"
+            echo "EOF_INSTR"
+            echo "conflicted_files<<EOF_CONF"
+            echo "$CONFLICTED_FILES"
+            echo "EOF_CONF"
+          } >> "$GITHUB_OUTPUT"
+
+          STATUS_NOTE=""
+          if [ -n "$CONFLICTED_FILES" ]; then
+            STATUS_NOTE="Detected merge conflicts with \`${BASE_REF}\` — resolving them now."
+          elif [ "$SHOULD_MERGE" = "true" ]; then
+            STATUS_NOTE="Merged latest \`${BASE_REF}\` into \`${HEAD_REF}\` — verifying & processing request."
+          else
+            STATUS_NOTE="Applying your review instructions on \`${HEAD_REF}\`."
+          fi
+
+          gh pr comment "$PR_NUM" --body "🤖 **AI PR Assistant started!**
+          ${STATUS_NOTE}
+          Running in \`antigravity-esp32-sandbox\` on \`$RUNNER_NAME\` (model: \`${AGENT_MODEL}\`)."
+
+      - name: Run AI assistant & verify in Docker container
+        env:
+          PR_NUM: ${{ steps.pr.outputs.pr_number }}
+          PR_TITLE: ${{ steps.pr.outputs.pr_title }}
+          HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          INSTRUCTION: ${{ steps.pr.outputs.instruction }}
+          CONFLICTED_FILES: ${{ steps.pr.outputs.conflicted_files }}
+          AGENT_MODEL: gemini-4-neon-high
+        run: |
+          HOST_UID=$(id -u)
+          HOST_GID=$(id -g)
+          export HOST_UID HOST_GID
+
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v agent-sandbox_pio-cache:/root/.platformio \
+            -v /home/dominik/.gemini:/root/.gemini \
+            -e PR_NUM \
+            -e PR_TITLE \
+            -e HEAD_REF \
+            -e BASE_REF \
+            -e INSTRUCTION \
+            -e CONFLICTED_FILES \
+            -e AGENT_MODEL \
+            -e HOST_UID \
+            -e HOST_GID \
+            -w /workspace \
+            antigravity-esp32-sandbox:latest \
+            bash -c '
+              set -e
+              trap "chown -R ${HOST_UID}:${HOST_GID} /workspace" EXIT
+
+              CONFLICT_SECTION=""
+              if [ -n "$CONFLICTED_FILES" ]; then
+                CONFLICT_SECTION="IMPORTANT: A git merge with origin/${BASE_REF} is currently in progress and has merge conflicts in the following files:
+              ${CONFLICTED_FILES}
+
+              You MUST resolve every single conflict marker (<<<<<<<, =======, >>>>>>>) cleanly, preserving both the intent of this PR and the latest changes from ${BASE_REF}."
+              fi
+
+              PROMPT="You are an autonomous embedded C++ developer working on Pull Request #${PR_NUM} (${PR_TITLE}) on branch ${HEAD_REF} of the ESP32_HeatMeterGateway project.
+              First, read .agents/AGENTS.md and CODING_STANDARDS.md and strictly follow all project conventions and licensing rules.
+
+              User request from PR comment:
+              ${INSTRUCTION}
+
+              ${CONFLICT_SECTION}
+
+              Tasks:
+              1. Inspect the repository state (/workspace) and understand the PR changes and any merge conflicts.
+              2. Resolve all merge conflicts (if any) and implement the user request cleanly.
+              3. Run the native unit tests using: pio test -e native -v
+              4. Verify firmware compilation using: pio run -e esp32-c3 and pio run -e esp32-s3
+              5. Fix any compiler or test errors until all unit tests and firmware builds succeed.
+              6. Do NOT run git commit or git push (the GitHub Actions workflow handles committing and pushing)."
+
+              echo "=== Starting Antigravity Agent (model: ${AGENT_MODEL}) ==="
+              agy --model "$AGENT_MODEL" --dangerously-skip-permissions --print "$PROMPT"
+
+              echo "=== Final Verification: Native Unit Tests ==="
+              pio test -e native -v
+
+              echo "=== Final Verification: Firmware Builds (esp32-c3 & esp32-s3) ==="
+              pio run -e esp32-c3
+              pio run -e esp32-s3
+            '
+
+      - name: Commit & push updated PR branch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUM: ${{ steps.pr.outputs.pr_number }}
+          HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          REMOTE_SHA: ${{ steps.pr.outputs.remote_sha }}
+        run: |
+          if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+            echo "Unresolved merge conflicts still exist!"
+            gh pr comment "$PR_NUM" --body "❌ Some merge conflicts could not be resolved automatically. Please inspect the workflow logs."
+            exit 1
+          fi
+
+          if [ -f .git/MERGE_HEAD ]; then
+            git add -A
+            git commit -m "chore: merge ${BASE_REF} into ${HEAD_REF} and resolve conflicts (#${PR_NUM})"
+          elif [ -n "$(git status --porcelain)" ]; then
+            git add -A
+            git commit -m "fix: apply AI PR assistant changes (#${PR_NUM})"
+          fi
+
+          LOCAL_SHA=$(git rev-parse HEAD)
+          if [ "$LOCAL_SHA" = "$REMOTE_SHA" ]; then
+            gh pr comment "$PR_NUM" --body "ℹ️ AI PR Assistant finished, but no new commits were needed."
+            exit 0
+          fi
+
+          git push origin "$HEAD_REF"
+
+          gh pr comment "$PR_NUM" --body "✅ **AI PR Assistant finished!**
+          Pushed updates to \`${HEAD_REF}\`.
+          - ✅ Native unit tests (\`pio test -e native -v\`) passed
+          - ✅ Firmware builds (\`esp32-c3\` & \`esp32-s3\`) succeeded"
+
+      - name: Comment on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUM: ${{ github.event.issue.number }}
+        run: |
+          gh pr comment "$PR_NUM" --body "❌ **AI PR Assistant failed.** Please check the [workflow run logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."

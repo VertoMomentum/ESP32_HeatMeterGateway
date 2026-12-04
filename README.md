@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Status: Work in Progress](https://img.shields.io/badge/Status-Work%20in%20Progress-orange.svg)]()
-[![Code Coverage](docs/coverage.svg)](docs/coverage.svg)
+[![Code Coverage](https://raw.githubusercontent.com/VertoMomentum/ESP32_HeatMeterGateway/badges/coverage.svg)](https://github.com/VertoMomentum/ESP32_HeatMeterGateway/actions/workflows/ci.yml)
 
 > [!WARNING]
 > **Work in Progress (WIP):** This project is currently under active development. Features, configuration options, and interfaces may change at any time. Testing and feedback are welcome, but use at your own risk.

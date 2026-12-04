@@ -7,6 +7,7 @@
 #include "WifiManager.h"
 #include "TelnetServer.h"
 #include "WebServer.h"
+#include "FirmwareValidator.h"
 #include "MeterT550.h"
 #include "MqttHandler.h"
 
@@ -47,6 +48,7 @@ extern "C" void app_main(void)
     mqttHandler.setup();
     
     uint32_t lastUpdateCheckSeconds = 0;
+    bool isFirmwareConfirmed = false;
 
     while (1)
     {
@@ -56,13 +58,18 @@ extern "C" void app_main(void)
         mqttHandler.isConnected() ? "Connected" : "Disconnected",
         telnetServer.hasClient() ? "Client Connected" : "No Client");
 
-                // Check for updates automatically every 24 hours (86400 seconds)
+        // Check for updates automatically every 24 hours (86400 seconds)
         uint32_t nowSeconds = esp_timer_get_time() / 1000000;
 
-        // Confirm running firmware if system runs stable for at least 30 seconds
-        if (nowSeconds >= 30)
+        // Confirm running firmware once the system has run stably for at least 30 seconds
+        // with active WiFi STA or fallback SoftAP connectivity
+        if (FirmwareValidator::shouldConfirmFallback(
+                isFirmwareConfirmed,
+                nowSeconds,
+                wifiManager.isConnected(),
+                wifiManager.isApMode()))
         {
-            WebServer::confirmRunningFirmware();
+            isFirmwareConfirmed = WebServer::confirmRunningFirmware();
         }
 
         if (configManager.m_githubAutoCheck &&

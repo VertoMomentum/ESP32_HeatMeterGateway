@@ -5,6 +5,7 @@
 #include "TelnetServer.h"
 #include "MqttHandler.h"
 #include "WifiManager.h"
+#include "FirmwareValidator.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_ota_ops.h"
@@ -552,23 +553,7 @@ esp_err_t WebServer::saveRepoPostHandler(httpd_req_t *req)
     return ESP_OK;
 }
 
-void WebServer::confirmRunningFirmware()
+bool WebServer::confirmRunningFirmware()
 {
-    const esp_partition_t *runningPartition = esp_ota_get_running_partition();
-    esp_ota_img_states_t otaState;
-    if (esp_ota_get_state_partition(runningPartition, &otaState) == ESP_OK)
-    {
-        if (otaState == ESP_OTA_IMG_PENDING_VERIFY)
-        {
-            esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
-            if (err == ESP_OK)
-            {
-                ESP_LOGI(TAG, "Running firmware confirmed valid. Rollback cancelled.");
-            }
-            else
-            {
-                ESP_LOGW(TAG, "Failed to confirm firmware: %s", esp_err_to_name(err));
-            }
-        }
-    }
+    return FirmwareValidator::confirmRunningFirmware();
 }

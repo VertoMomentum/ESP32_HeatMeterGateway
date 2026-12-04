@@ -11,7 +11,7 @@ on:
       - master
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   unit-tests:
@@ -46,17 +46,68 @@ jobs:
 
       - name: Generate Code Coverage Report & Badge
         run: |
-          python3 scripts/generate_coverage.py --summary
+          python3 scripts/generate_coverage.py --summary --badge /tmp/coverage.svg
 
-      - name: Update Coverage Badge on Default Branch
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+      - name: Upload Coverage Badge Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-badge
+          path: /tmp/coverage.svg
+          retention-days: 1
+
+  update-coverage-badge:
+    name: Update Coverage Badge
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    permissions:
+      contents: write
+    concurrency:
+      group: update-coverage-badge
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download Coverage Badge Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-badge
+          path: /tmp
+
+      - name: Publish Coverage Badge to badges Branch
         run: |
-          if ! git diff --quiet docs/coverage.svg; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add docs/coverage.svg
-            git commit -m "chore: update code coverage badge [skip ci]"
-            git push
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          set +e
+          git ls-remote --exit-code --heads origin badges >/dev/null 2>&1
+          ls_remote_status=$?
+          set -e
+
+          if [ "$ls_remote_status" -eq 0 ]; then
+            git fetch origin +refs/heads/badges:refs/remotes/origin/badges
+            git checkout -B badges refs/remotes/origin/badges
+          elif [ "$ls_remote_status" -eq 2 ]; then
+            git checkout --orphan badges
+            git rm -rf . >/dev/null 2>&1 || true
+            git clean -fd >/dev/null 2>&1 || true
+          else
+            echo "Error checking remote badges branch (exit code: $ls_remote_status)" >&2
+            exit "$ls_remote_status"
+          fi
+
+          cp /tmp/coverage.svg coverage.svg
+          git add coverage.svg
+
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update code coverage badge"
+            git push origin badges
+          else
+            echo "Coverage badge unchanged, skipping commit."
           fi
 
   build-firmware:

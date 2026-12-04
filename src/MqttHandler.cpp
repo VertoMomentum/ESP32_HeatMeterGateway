@@ -64,6 +64,9 @@ void MqttHandler::mqttEventHandler(void *handlerArgs, esp_event_base_t base, int
             esp_mqtt_client_subscribe(self->m_clientHandle, "ultraheat/update/install", 0);
             self->sendHaAutoDiscovery();
 
+            const esp_app_desc_t *appDesc = esp_app_get_description();
+            self->sendUpdateState(appDesc->version, "", "");
+
             meterT550.forceReading();
             break;
         }

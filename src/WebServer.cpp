@@ -6,6 +6,7 @@
 #include "MqttHandler.h"
 #include "WifiManager.h"
 #include "FirmwareValidator.h"
+#include "UpdateCheckHelper.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_ota_ops.h"
@@ -30,6 +31,7 @@ std::string WebServer::s_latestFoundVersion = "";
 std::string WebServer::s_latestDownloadUrl = "";
 std::string WebServer::s_latestReleaseUrl = "";
 std::string WebServer::s_latestReleaseTitle = "";
+std::atomic<bool> WebServer::s_isUpdateCheckRunning(false);
 
 void WebServer::restartTask(void *pvParameters)
 {
@@ -384,7 +386,20 @@ void WebServer::stop()
 
 void WebServer::triggerUpdateCheck()
 {
-    xTaskCreate(&WebServer::updateCheckTask, "updateCheckTask", 8192, nullptr, 5, nullptr);
+    bool expected = false;
+    if (!s_isUpdateCheckRunning.compare_exchange_strong(expected, true))
+    {
+        ESP_LOGW(TAG, "Update check already in progress, skipping duplicate request");
+        telnetServer.telnetPrint("[OTA] Update check already in progress\r\n");
+        return;
+    }
+
+    if (xTaskCreate(&WebServer::updateCheckTask, "updateCheckTask", 8192, nullptr, 5, nullptr) != pdPASS)
+    {
+        s_isUpdateCheckRunning.store(false);
+        ESP_LOGE(TAG, "Failed to create updateCheckTask");
+        telnetServer.telnetPrint("[OTA] Failed to start update check task\r\n");
+    }
 }
 
 void WebServer::installLatestUpdate()
@@ -399,19 +414,21 @@ void WebServer::installLatestUpdate()
     xTaskCreate(&WebServer::pullUpdateTask, "pullUpdateTask", 8192, nullptr, 5, nullptr);
 }
 
-void WebServer::updateCheckTask(void *pvParameters)
+void WebServer::performUpdateCheck()
 {
     ESP_LOGI(TAG, "Checking for updates on repository: %s", configManager.m_githubRepo.c_str());
     telnetServer.telnetPrint("[OTA] Checking GitHub for firmware updates...\r\n");
 
-    if (configManager.m_githubRepo.empty())
+    std::string apiUrl = UpdateCheckHelper::buildReleasesApiUrl(
+        configManager.m_githubRepo,
+        configManager.m_githubIncludePrerelease,
+        configManager.m_githubIncludeNightly);
+    if (apiUrl.empty())
     {
         ESP_LOGW(TAG, "No GitHub repository configured");
-        vTaskDelete(nullptr);
+        telnetServer.telnetPrint("[OTA] Update check aborted: No GitHub repository configured\r\n");
         return;
     }
-
-    std::string apiUrl = "https://api.github.com/repos/" + configManager.m_githubRepo + "/releases?per_page=3";
 
     esp_http_client_config_t apiConfig = {};
     apiConfig.url = apiUrl.c_str();
@@ -422,88 +439,119 @@ void WebServer::updateCheckTask(void *pvParameters)
     esp_http_client_handle_t client = esp_http_client_init(&apiConfig);
     if (client == nullptr)
     {
-        vTaskDelete(nullptr);
+        ESP_LOGW(TAG, "Failed to initialize HTTP client for update check");
+        telnetServer.telnetPrint("[OTA] Update check failed: HTTP client initialization error\r\n");
         return;
     }
 
     esp_http_client_set_header(client, "User-Agent", "ESP32-HeatMeterGateway");
     esp_http_client_set_header(client, "Accept", "application/vnd.github.v3+json");
 
-    if (esp_http_client_open(client, 0) == ESP_OK)
+    std::string responseBody;
+    bool isRequestOk = false;
+    bool isResponseTruncated = false;
+
+    esp_err_t openErr = esp_http_client_open(client, 0);
+    if (openErr != ESP_OK)
     {
-        esp_http_client_fetch_headers(client);
-        std::string responseBody;
-        char buf[512];
-        int readBytes = 0;
-        while ((readBytes = esp_http_client_read(client, buf, sizeof(buf) - 1)) > 0)
+        ESP_LOGW(TAG, "GitHub update check HTTP open failed: %s", esp_err_to_name(openErr));
+        telnetServer.telnetPrint(std::string("[OTA] Update check HTTP request failed: ") + esp_err_to_name(openErr) + "\r\n");
+    }
+    else
+    {
+        int64_t contentLength = esp_http_client_fetch_headers(client);
+        int statusCode = esp_http_client_get_status_code(client);
+
+        if (contentLength < 0)
         {
-            buf[readBytes] = '\0';
-            responseBody += buf;
-            if (responseBody.length() > 32768) break; // Schutz vor übergroßem JSON
+            ESP_LOGW(TAG, "GitHub update check failed to fetch HTTP headers");
+            telnetServer.telnetPrint("[OTA] Update check failed: Unable to read HTTP headers\r\n");
+        }
+        else if (statusCode != 200)
+        {
+            ESP_LOGW(TAG, "GitHub update check returned HTTP status %d", statusCode);
+            telnetServer.telnetPrint("[OTA] Update check failed: GitHub API returned HTTP " + std::to_string(statusCode) + "\r\n");
+        }
+        else
+        {
+            char buf[512];
+            int readBytes = 0;
+            while ((readBytes = esp_http_client_read(client, buf, sizeof(buf))) > 0)
+            {
+                if (responseBody.length() + static_cast<size_t>(readBytes) > UpdateCheckHelper::kMaxResponseBytes)
+                {
+                    isResponseTruncated = true;
+                    break;
+                }
+                responseBody.append(buf, static_cast<size_t>(readBytes));
+            }
+
+            if (readBytes < 0)
+            {
+                ESP_LOGW(TAG, "GitHub update check HTTP read failed (err=%d)", readBytes);
+                telnetServer.telnetPrint("[OTA] Update check failed: Error reading HTTP response\r\n");
+            }
+            else if (isResponseTruncated)
+            {
+                ESP_LOGW(TAG, "GitHub update check response exceeded %u byte limit and was truncated",
+                         static_cast<unsigned int>(UpdateCheckHelper::kMaxResponseBytes));
+                telnetServer.telnetPrint("[OTA] Update check failed: GitHub API response exceeded size limit\r\n");
+            }
+            else
+            {
+                isRequestOk = true;
+            }
         }
         esp_http_client_close(client);
-
-        cJSON *releases = cJSON_Parse(responseBody.c_str());
-        if (releases != nullptr && cJSON_IsArray(releases))
-        {
-            int releaseCount = cJSON_GetArraySize(releases);
-            for (int i = 0; i < releaseCount; i++)
-            {
-                cJSON *rel = cJSON_GetArrayItem(releases, i);
-                cJSON *draftItem = cJSON_GetObjectItem(rel, "draft");
-                if (draftItem && cJSON_IsTrue(draftItem)) continue;
-
-                cJSON *tagItem = cJSON_GetObjectItem(rel, "tag_name");
-                cJSON *nameItem = cJSON_GetObjectItem(rel, "name");
-                cJSON *preItem = cJSON_GetObjectItem(rel, "prerelease");
-                cJSON *htmlUrlItem = cJSON_GetObjectItem(rel, "html_url");
-
-                std::string tagName = tagItem ? tagItem->valuestring : "";
-                std::string releaseName = nameItem ? nameItem->valuestring : tagName;
-                bool isPrerelease = preItem && cJSON_IsTrue(preItem);
-
-                bool isNightly = (tagName.find("nightly") != std::string::npos || releaseName.find("nightly") != std::string::npos);
-                if (isNightly && !configManager.m_githubIncludeNightly) continue;
-                if (isPrerelease && !isNightly && !configManager.m_githubIncludePrerelease) continue;
-
-                // Passendes Binary in Assets suchen
-                cJSON *assets = cJSON_GetObjectItem(rel, "assets");
-                if (assets && cJSON_IsArray(assets))
-                {
-                    int assetCount = cJSON_GetArraySize(assets);
-                    for (int j = 0; j < assetCount; j++)
-                    {
-                        cJSON *asset = cJSON_GetArrayItem(assets, j);
-                        cJSON *aName = cJSON_GetObjectItem(asset, "name");
-                        cJSON *aUrl = cJSON_GetObjectItem(asset, "browser_download_url");
-
-                        if (aName && aUrl && std::string(aName->valuestring) == TARGET_BIN_NAME)
-                        {
-                            s_latestFoundVersion = tagName;
-                            s_latestDownloadUrl = aUrl->valuestring;
-                            s_latestReleaseUrl = htmlUrlItem ? htmlUrlItem->valuestring : "";
-                            s_latestReleaseTitle = releaseName;
-                            break;
-                        }
-                    }
-                }
-                if (!s_latestFoundVersion.empty()) break;
-            }
-            cJSON_Delete(releases);
-        }
     }
     esp_http_client_cleanup(client);
 
-    // Status an Home Assistant melden
+    if (!isRequestOk)
+    {
+        return;
+    }
+
+    UpdateCheckHelper::ReleaseInfo foundRelease;
+    if (!UpdateCheckHelper::parseReleasesJson(
+            responseBody,
+            TARGET_BIN_NAME,
+            configManager.m_githubIncludePrerelease,
+            configManager.m_githubIncludeNightly,
+            foundRelease))
+    {
+        ESP_LOGW(TAG, "Failed to parse GitHub releases JSON (%u bytes)",
+                 static_cast<unsigned int>(responseBody.length()));
+        telnetServer.telnetPrint("[OTA] Update check failed: Failed to parse GitHub JSON response\r\n");
+        return;
+    }
+
+    // Use local variables for parsed values and update static cache only after parsing completes
+    std::string foundVersion = foundRelease.m_version;
+    std::string downloadUrl = foundRelease.m_downloadUrl;
+    std::string releaseUrl = foundRelease.m_releaseUrl;
+    std::string releaseTitle = foundRelease.m_releaseTitle;
+
+    s_latestFoundVersion = foundVersion;
+    s_latestDownloadUrl = downloadUrl;
+    s_latestReleaseUrl = releaseUrl;
+    s_latestReleaseTitle = releaseTitle;
+
+    // Report update state to Home Assistant
     const esp_app_desc_t *appDesc = esp_app_get_description();
     std::string reportVersion = s_latestFoundVersion.empty() ? appDesc->version : s_latestFoundVersion;
-    
+
     extern MqttHandler mqttHandler;
     mqttHandler.sendUpdateState(reportVersion, s_latestReleaseUrl, s_latestReleaseTitle);
 
     ESP_LOGI(TAG, "Update check finished. Latest version: %s (Installed: %s)", reportVersion.c_str(), appDesc->version);
     telnetServer.telnetPrint("[OTA] Update check finished\r\n");
+}
 
+void WebServer::updateCheckTask(void *pvParameters)
+{
+    (void)pvParameters;
+    performUpdateCheck();
+    s_isUpdateCheckRunning.store(false);
     vTaskDelete(nullptr);
 }
 

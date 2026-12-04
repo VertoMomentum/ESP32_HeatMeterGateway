@@ -8,6 +8,7 @@
 #include "TelnetServer.h"
 #include "WebServer.h"
 #include "FirmwareValidator.h"
+#include "UpdateCheckHelper.h"
 #include "MeterT550.h"
 #include "MqttHandler.h"
 
@@ -48,6 +49,7 @@ extern "C" void app_main(void)
     mqttHandler.setup();
     
     uint32_t lastUpdateCheckSeconds = 0;
+    bool hasCheckedUpdates = false;
     bool isFirmwareConfirmed = false;
 
     while (1)
@@ -58,7 +60,7 @@ extern "C" void app_main(void)
         mqttHandler.isConnected() ? "Connected" : "Disconnected",
         telnetServer.hasClient() ? "Client Connected" : "No Client");
 
-        // Check for updates automatically every 24 hours (86400 seconds)
+        // Check for updates automatically after boot (once WiFi and MQTT are connected) and every 24 hours (86400 seconds)
         uint32_t nowSeconds = esp_timer_get_time() / 1000000;
 
         // Confirm running firmware once the system has run stably for at least 30 seconds
@@ -72,9 +74,15 @@ extern "C" void app_main(void)
             isFirmwareConfirmed = WebServer::confirmRunningFirmware();
         }
 
-        if (configManager.m_githubAutoCheck &&
-            (wifiManager.isConnected() && (lastUpdateCheckSeconds == 0 || (nowSeconds - lastUpdateCheckSeconds) >= 86400)))
+        if (UpdateCheckHelper::shouldTriggerAutoUpdateCheck(
+                configManager.m_githubAutoCheck,
+                wifiManager.isConnected(),
+                mqttHandler.isConnected(),
+                hasCheckedUpdates,
+                nowSeconds,
+                lastUpdateCheckSeconds))
         {
+            hasCheckedUpdates = true;
             lastUpdateCheckSeconds = nowSeconds;
             WebServer::triggerUpdateCheck();
         }

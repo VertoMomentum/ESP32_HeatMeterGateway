@@ -476,16 +476,17 @@ esp_err_t WebServer::updatePostHandler(httpd_req_t *req)
     }
     // Validate ESP image magic (0xE9) and ESP-IDF app descriptor magic (0xABCD5432)
     const uint8_t imageMagic = static_cast<uint8_t>(headerBuf[0]);
-    const esp_app_desc_t *appDesc = reinterpret_cast<const esp_app_desc_t *>(headerBuf + 0x20);
-    if (imageMagic != 0xE9 || appDesc->magic_word != ESP_APP_DESC_MAGIC_WORD)
+    esp_app_desc_t appDesc = {};
+    std::memcpy(&appDesc, headerBuf + 0x20, sizeof(appDesc));
+    if (imageMagic != 0xE9 || appDesc.magic_word != ESP_APP_DESC_MAGIC_WORD)
     {
         ESP_LOGE(TAG, "Invalid firmware binary header! Magic: 0x%02X (expected 0xE9), AppDesc: 0x%08lX (expected 0x%08lX)",
-                 imageMagic, static_cast<unsigned long>(appDesc->magic_word), static_cast<unsigned long>(ESP_APP_DESC_MAGIC_WORD));
+                 imageMagic, static_cast<unsigned long>(appDesc.magic_word), static_cast<unsigned long>(ESP_APP_DESC_MAGIC_WORD));
         telnetServer.telnetPrint("[OTA] Upload rejected: Not a valid app binary (factory.bin or corrupted)\r\n");
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid firmware header (factory.bin or non-app binary rejected)");
         return ESP_FAIL;
     }
-    ESP_LOGI(TAG, "Valid app binary detected: Project '%s', Version '%s'", appDesc->project_name, appDesc->version);
+    ESP_LOGI(TAG, "Valid app binary detected: Project '%.32s', Version '%.32s'", appDesc.project_name, appDesc.version);
     esp_ota_handle_t otaHandle = 0;
     esp_err_t err = esp_ota_begin(updatePartition, OTA_WITH_SEQUENTIAL_WRITES, &otaHandle);
     if (err != ESP_OK)

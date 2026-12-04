@@ -46,9 +46,10 @@ jobs:
 
       - name: Generate Code Coverage Report & Badge
         run: |
-          python3 scripts/generate_coverage.py --summary --badge /tmp/coverage.svg
+          python3 scripts/generate_coverage.py --summary --badge /tmp/coverage.svg --min-coverage 0
 
       - name: Upload Coverage Badge Artifact
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         uses: actions/upload-artifact@v4
         with:
           name: coverage-badge

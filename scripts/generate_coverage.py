@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 def clean_stale_gcda_files(build_dir: str) -> None:
@@ -244,7 +244,9 @@ def format_console_report(rows: List[Dict], totals: Dict) -> str:
     return "\n".join(lines)
 
 
-def write_github_step_summary(rows: List[Dict], totals: Dict, summary_path: str) -> None:
+def write_github_step_summary(
+    rows: List[Dict], totals: Dict, summary_path: str, min_coverage: float = 0.0
+) -> None:
     """Append a Markdown coverage report table to GitHub Actions $GITHUB_STEP_SUMMARY."""
     md_lines = [
         "## 📊 Code Coverage Report",
@@ -261,14 +263,28 @@ def write_github_step_summary(rows: List[Dict], totals: Dict, summary_path: str)
         f"| **Total** | **{totals['line_pct']:.1f}%** | **`{totals['covered_lines']} / {totals['total_lines']}`** "
         f"| **{totals['func_pct']:.1f}%** | **`{totals['covered_funcs']} / {totals['total_funcs']}`** |"
     )
+    if min_coverage > 0.0:
+        md_lines.append("")
+        if totals["line_pct"] < min_coverage:
+            md_lines.append(
+                f"❌ **Coverage gate failed:** Total line coverage `{totals['line_pct']:.2f}%` "
+                f"is below the minimum required `{min_coverage:.2f}%`."
+            )
+        else:
+            md_lines.append(
+                f"✅ **Coverage gate passed:** Total line coverage `{totals['line_pct']:.2f}%` "
+                f"meets the minimum required `{min_coverage:.2f}%`."
+            )
     md_lines.append("")
 
     with open(summary_path, "a", encoding="utf-8") as f:
         f.write("\n".join(md_lines) + "\n")
 
 
-def run_test_wrapper(test_cmd: List[str], build_dir: str, badge_path: str, project_root: str) -> int:
-    """Execute a PlatformIO native test binary and update the coverage badge afterward."""
+def run_test_wrapper(
+    test_cmd: List[str], build_dir: str, badge_path: Optional[str], project_root: str
+) -> int:
+    """Execute a PlatformIO native test binary and optionally update the coverage badge afterward."""
     clean_stale_gcda_files(build_dir)
 
     proc = subprocess.run(test_cmd, capture_output=True, text=True, check=False)
@@ -276,7 +292,7 @@ def run_test_wrapper(test_cmd: List[str], build_dir: str, badge_path: str, proje
 
     coverage_data = collect_coverage(build_dir, project_root)
     rows, totals = summarize_coverage(coverage_data)
-    if totals["total_lines"] > 0:
+    if badge_path and totals["total_lines"] > 0:
         generate_svg_badge(totals["line_pct"], badge_path)
 
     summary_idx = None
@@ -285,10 +301,16 @@ def run_test_wrapper(test_cmd: List[str], build_dir: str, badge_path: str, proje
             summary_idx = idx
             break
 
-    cov_msg = (
-        f"[Coverage] Accumulated line coverage: {totals['line_pct']:.1f}% "
-        f"({totals['covered_lines']}/{totals['total_lines']} lines) -> {badge_path}\n"
-    )
+    if badge_path:
+        cov_msg = (
+            f"[Coverage] Accumulated line coverage: {totals['line_pct']:.1f}% "
+            f"({totals['covered_lines']}/{totals['total_lines']} lines) -> {badge_path}\n"
+        )
+    else:
+        cov_msg = (
+            f"[Coverage] Accumulated line coverage: {totals['line_pct']:.1f}% "
+            f"({totals['covered_lines']}/{totals['total_lines']} lines)\n"
+        )
 
     if summary_idx is not None:
         output_text = "".join(stdout_lines[:summary_idx]) + cov_msg + "".join(stdout_lines[summary_idx:])
@@ -307,17 +329,41 @@ def run_test_wrapper(test_cmd: List[str], build_dir: str, badge_path: str, proje
 def main() -> int:
     parser = argparse.ArgumentParser(description="Measure C++ unit test code coverage and generate SVG badge.")
     parser.add_argument("--build-dir", default=".pio/build/native", help="Path to PlatformIO native build directory.")
-    parser.add_argument("--badge", default="docs/coverage.svg", help="Output path for generated SVG coverage badge.")
+    parser.add_argument(
+        "--badge",
+        default=None,
+        help=(
+            "Output path for generated SVG coverage badge "
+            "(defaults to <build-dir>/coverage.svg in standalone mode; "
+            "only written during --run-test when explicitly provided)."
+        ),
+    )
     parser.add_argument("--summary", action="store_true", help="Write Markdown table to GITHUB_STEP_SUMMARY if set.")
+    parser.add_argument(
+        "--min-coverage",
+        type=float,
+        default=0.0,
+        help="Minimum required total line coverage percentage (0.0-100.0). Exits with code 1 if strictly below.",
+    )
     parser.add_argument("--run-test", nargs=argparse.REMAINDER, help="Run a test binary and update coverage.")
     args = parser.parse_args()
 
+    if not (0.0 <= args.min_coverage <= 100.0):
+        parser.error("--min-coverage must be a finite number between 0.0 and 100.0.")
+
     project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     build_dir = os.path.join(project_root, args.build_dir) if not os.path.isabs(args.build_dir) else args.build_dir
-    badge_path = os.path.join(project_root, args.badge) if not os.path.isabs(args.badge) else args.badge
 
     if args.run_test:
+        badge_path = (
+            (os.path.join(project_root, args.badge) if not os.path.isabs(args.badge) else args.badge)
+            if args.badge
+            else None
+        )
         return run_test_wrapper(args.run_test, build_dir, badge_path, project_root)
+
+    badge_display = args.badge if args.badge is not None else os.path.join(args.build_dir, "coverage.svg")
+    badge_path = os.path.join(project_root, badge_display) if not os.path.isabs(badge_display) else badge_display
 
     clean_stale_gcda_files(build_dir)
     coverage_data = collect_coverage(build_dir, project_root)
@@ -327,13 +373,29 @@ def main() -> int:
         print("[Coverage] No coverage data found in", build_dir, "- run 'pio test -e native' first.", file=sys.stderr)
         return 1
 
-    generate_svg_badge(totals["line_pct"], badge_path)
+    if badge_display:
+        generate_svg_badge(totals["line_pct"], badge_path)
     print(format_console_report(rows, totals))
-    print(f"[Coverage] Badge generated at: {args.badge} ({totals['line_pct']:.1f}%)")
+    if badge_display:
+        print(f"[Coverage] Badge generated at: {badge_display} ({totals['line_pct']:.1f}%)")
 
     summary_env = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary_env and (args.summary or True):
-        write_github_step_summary(rows, totals, summary_env)
+    if summary_env and args.summary:
+        write_github_step_summary(rows, totals, summary_env, args.min_coverage)
+
+    if totals["line_pct"] < args.min_coverage:
+        print(
+            f"[Coverage] ERROR: Total line coverage {totals['line_pct']:.2f}% "
+            f"is below the minimum required threshold of {args.min_coverage:.2f}%.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.min_coverage > 0.0:
+        print(
+            f"[Coverage] Minimum coverage gate passed: "
+            f"{totals['line_pct']:.2f}% >= {args.min_coverage:.2f}%"
+        )
 
     return 0
 

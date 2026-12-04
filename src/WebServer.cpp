@@ -1,5 +1,6 @@
 #include "sdkconfig.h"
 #include "WebServer.h"
+#include "WebUiHelper.h"
 #include "ConfigManager.h"
 #include "TelnetServer.h"
 #include "MqttHandler.h"
@@ -15,9 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "cJSON.h"
-#include <sstream>
 #include <map>
-#include <sstream>
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
@@ -31,55 +30,6 @@ std::string WebServer::s_latestFoundVersion = "";
 std::string WebServer::s_latestDownloadUrl = "";
 std::string WebServer::s_latestReleaseUrl = "";
 std::string WebServer::s_latestReleaseTitle = "";
-
-static std::string urlDecode(const std::string &src)
-{
-    std::string result;
-    result.reserve(src.length());
-
-    for (size_t i = 0; i < src.length(); ++i)
-    {
-        if (src[i] == '+')
-        {
-            result += ' ';
-        }
-        else if (src[i] == '%' && i + 2 < src.length())
-        {
-            int hexVal = 0;
-            if (sscanf(src.substr(i + 1, 2).c_str(), "%x", &hexVal) == 1)
-            {
-                result += static_cast<char>(hexVal);
-                i += 2;
-            }
-            else
-            {
-                result += '%';
-            }
-        }
-        else
-        {
-            result += src[i];
-        }
-    }
-    return result;
-}
-
-static void parseFormBody(const std::string &body, std::map<std::string, std::string> &params)
-{
-    std::istringstream stream(body);
-    std::string pair;
-
-    while (std::getline(stream, pair, '&'))
-    {
-        size_t equalPos = pair.find('=');
-        if (equalPos != std::string::npos)
-        {
-            std::string key = urlDecode(pair.substr(0, equalPos));
-            std::string value = urlDecode(pair.substr(equalPos + 1));
-            params[key] = value;
-        }
-    }
-}
 
 void WebServer::restartTask(void *pvParameters)
 {
@@ -154,225 +104,7 @@ esp_err_t WebServer::rootGetHandler(httpd_req_t *req)
     std::string versionStr = std::string(appDesc->version);
     std::string buildInfo = std::string(appDesc->date) + " " + std::string(appDesc->time);
 
-    std::string html = R"(<!DOCTYPE html><html><head><meta charset='utf-8'>
-<meta name='viewport' content='width=device-width, initial-scale=1'>
-<title>Heat Meter Configuration</title>
-<style>
-  body { font-family: Arial, sans-serif; background: #f4f6f8; margin: 0; padding: 20px; color: #333; }
-  .card { max-width: 500px; margin: 0 auto 20px auto; background: #fff; padding: 25px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
-  h2 { margin-top: 0; color: #222; }
-  h3 { margin-top: 25px; border-bottom: 2px solid #eee; padding-bottom: 8px; color: #444; }
-  label { font-weight: bold; display: block; margin-top: 15px; margin-bottom: 5px; color: #555; font-size: 14px; }
-  input[type=text], input[type=password], input[type=number], input[type=file] { width: 100%; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; }
-  .checkbox-label { margin-top: 15px; display: flex; align-items: center; gap: 10px; cursor: pointer; }
-  button { margin-top: 20px; width: 100%; padding: 12px; background: #0066cc; color: white; border: none; border-radius: 4px; font-size: 16px; cursor: pointer; }
-  button:hover { background: #0052a3; }
-  button.secondary { background: #28a745; }
-  button.secondary:hover { background: #218838; }
-  .info { font-size: 13px; color: #666; margin-top: 5px; }
-</style>
-</head><body>
-<div class='card'>
-  <h2>Landis+Gyr T550 Gateway</h2>
-  <div class='info'>Version: <b>)" + versionStr + R"(</b> | Built: <b>)" + buildInfo + R"(</b> | Active Partition: <b>)" + runningSlot + R"(</b></div>
-
-  <h3>System Configuration</h3>
-  <form action='/save' method='POST'>
-    <label>WiFi SSID</label>
-    <input type='text' name='wifi_ssid' value=')" + configManager.m_wifiSsid + R"('>
-    <label>WiFi Password</label>
-    <input type='password' name='wifi_pass' value=')" + configManager.m_wifiPassword + R"('>
-    <label>MQTT Broker (IP / Host)</label>
-    <input type='text' name='mqtt_server' value=')" + configManager.m_mqttServer + R"('>
-    <label>MQTT Port</label>
-    <input type='number' name='mqtt_port' value=')" + std::to_string(configManager.m_mqttPort) + R"('>
-    <label>MQTT User</label>
-    <input type='text' name='mqtt_user' value=')" + configManager.m_mqttUser + R"('>
-    <label>MQTT Password</label>
-    <input type='password' name='mqtt_pass' value=')" + configManager.m_mqttPassword + R"('>
-    <label>MQTT State Topic</label>
-    <input type='text' name='mqtt_topic' value=')" + configManager.m_mqttTopic + R"('>
-    <label>Read Interval (seconds)</label>
-    <input type='number' name='read_interval_s' value=')" + std::to_string(configManager.m_readIntervalSeconds) + R"('>
-    <label class='checkbox-label'>
-      <input type='checkbox' name='dummy_mode' value='1' )" + (configManager.m_dummyMode ? "checked" : "") + R"(>
-      Dummy Mode (Emulate data via Telnet)
-    </label>
-    <button type='submit'>Save Configuration & Restart</button>
-  </form>
-
-  <h3>Firmware Update (Push)</h3>
-  <form action='/update' method='POST' enctype='application/octet-stream'>
-    <label>Upload firmware.bin</label>
-    <input type='file' id='fileInput' onchange='uploadFile()'>
-    <div class='info'>Uploads and flashes binary into the secondary partition.</div>
-  </form>
-
-    <h3>Firmware Update (GitHub & URL)</h3>
-  <form id='repoForm'>
-    <label>GitHub Repository (Owner/Repo)</label>
-    <input type='text' id='ghRepo' name='gh_repo' value=')" + configManager.m_githubRepo + R"(' placeholder='owner/repo'>
-    
-    <label class='checkbox-label'>
-      <input type='checkbox' id='ghUpdateCheck' )" + (configManager.m_githubAutoCheck ? "checked" : "") + R"(>
-      Automatisch auf Updates prüfen
-    </label>
-
-    <label class='checkbox-label'>
-      <input type='checkbox' id='ghUpdate' )" + (configManager.m_githubAutoUpdate ? "checked" : "") + R"(>
-      Automatisch Updates installieren
-    </label>
-
-    <label class='checkbox-label'>
-      <input type='checkbox' id='ghPre' )" + (configManager.m_githubIncludePrerelease ? "checked" : "") + R"(>
-      Prerelease einschließen
-    </label>
-    
-    <label class='checkbox-label'>
-      <input type='checkbox' id='ghNightly' )" + (configManager.m_githubIncludeNightly ? "checked" : "") + R"(>
-      Nightlys einschließen
-    </label>
-
-    <div style='display:flex; gap:10px; margin-top:15px;'>
-      <button type='button' style='margin-top:0;' onclick='saveRepoSettings()'>Repo speichern</button>
-      <button type='button' class='secondary' style='margin-top:0;' id='checkBtn' onclick='checkForUpdates()'>Auf Updates prüfen</button>
-    </div>
-  </form>
-
-  <div id='updateStatus' style='margin-top:15px;'></div>
-
-  <form id='pullForm' action='/pull_update' method='POST' style='margin-top:20px;'>
-    <label>Ausgewählte Firmware-URL</label>
-    <input type='text' id='firmwareUrl' name='url' placeholder='https://.../firmware.bin'>
-    <button type='submit' class='secondary' id='installBtn'>Pull Update manuell starten</button>
-  </form>
-</div>
-
-<script>
-function uploadFile() {
-  const file = document.getElementById('fileInput').files[0];
-  if (!file) return;
-  
-  if (file.name.toLowerCase().includes('factory')) {
-    alert('Fehler: Die Datei "' + file.name + '" ist ein factory.bin Image und darf nicht per OTA geflasht werden!');
-    return;
-  }
-  if (file.size > 1572864) {
-    alert('Fehler: Die Datei ist mit ' + (file.size / (1024*1024)).toFixed(2) + ' MB zu gross fuer die OTA-Partition (max. 1.5 MB)!');
-    return;
-  }
-  
-  if (!confirm('Flash firmware ' + file.name + ' now?')) return;
-  
-  const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/update', true);
-  xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-  xhr.onload = function() {
-    if (xhr.status === 200) {
-      document.body.innerHTML = '<h2>Flash Successful!</h2><p>Rebooting in 5 seconds...</p>';
-      setTimeout(function() { window.location.href = '/'; }, 5000);
-    } else {
-      alert('Flash failed: ' + xhr.responseText);
-    }
-  };
-  xhr.send(file);
-}
-function saveRepoSettings() {
-  const repo = document.getElementById('ghRepo').value.trim();
-  const autoCheck = document.getElementById('ghUpdateCheck').checked ? '1' : '0';
-  const autoUpdate = document.getElementById('ghUpdate').checked ? '1' : '0';
-  const pre = document.getElementById('ghPre').checked ? '1' : '0';
-  const nightly = document.getElementById('ghNightly').checked ? '1' : '0';
-
-  const body = 'gh_repo=' + encodeURIComponent(repo) + 
-               '&gh_auto_check=' + autoCheck + 
-               '&gh_auto_update=' + autoUpdate + 
-               '&gh_pre=' + pre + 
-               '&gh_nightly=' + nightly;
-
-  fetch('/save_repo', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body
-  }).then(r => {
-    if (r.ok) alert('Repository-Einstellungen gespeichert!');
-    else alert('Fehler beim Speichern');
-  }).catch(e => alert('Fehler: ' + e));
-}
-
-function checkForUpdates() {
-  const repo = document.getElementById('ghRepo').value.trim();
-  const includePre = document.getElementById('ghPre').checked;
-  const includeNightly = document.getElementById('ghNightly').checked;
-  const statusDiv = document.getElementById('updateStatus');
-  const targetBin = ')" + std::string(TARGET_BIN_NAME) + R"(';
-  const currentVersion = ')" + versionStr + R"(';
-
-  if (!repo) {
-    alert('Bitte gib ein Repository an');
-    return;
-  }
-
-  statusDiv.innerHTML = '<div class="info">Prüfe GitHub Releases für <b>' + repo + '</b>...</div>';
-
-  fetch('https://api.github.com/repos/' + repo + '/releases?per_page=10', {
-    headers: { 'Accept': 'application/vnd.github.v3+json' }
-  })
-    .then(res => {
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return res.json();
-    })
-    .then(releases => {
-      let selectedRelease = null;
-      let matchedAsset = null;
-
-      for (const rel of releases) {
-        if (rel.draft) continue;
-
-        const isNightly = (rel.tag_name.indexOf('nightly') !== -1 || (rel.name && rel.name.indexOf('nightly') !== -1));
-        if (isNightly && !includeNightly) continue;
-        if (rel.prerelease && !isNightly && !includePre) continue;
-
-        if (rel.assets && Array.isArray(rel.assets)) {
-          for (const asset of rel.assets) {
-            if (asset.name === targetBin) {
-              selectedRelease = rel;
-              matchedAsset = asset;
-              break;
-            }
-          }
-        }
-        if (selectedRelease) break;
-      }
-
-      if (!selectedRelease || !matchedAsset) {
-        statusDiv.innerHTML = '<div style="color:orange;">Kein passendes Release mit ' + targetBin + ' gefunden.</div>';
-        return;
-      }
-
-      const releaseVer = selectedRelease.tag_name;
-      const downloadUrl = matchedAsset.browser_download_url;
-
-      document.getElementById('firmwareUrl').value = downloadUrl;
-
-      const isNewer = (releaseVer !== currentVersion);
-      let html = '<div style="background:#e8f4fd; border:1px solid #b6d4fe; padding:12px; border-radius:6px;">';
-      html += '<strong>Gefunden: ' + (selectedRelease.name || releaseVer) + '</strong> (' + releaseVer + ')<br>';
-      if (isNewer) {
-        html += '<span style="color:green; font-weight:bold;">Neues Update verfügbar!</span> (Aktuell: ' + currentVersion + ')<br>';
-        html += '<button type="button" class="secondary" style="margin-top:10px;" onclick="document.getElementById(\'pullForm\').submit();">🚀 Jetzt auf ' + releaseVer + ' aktualisieren</button>';
-      } else {
-        html += '<span style="color:#555;">Firmware ist bereits aktuell (' + currentVersion + ').</span>';
-      }
-      html += '</div>';
-      statusDiv.innerHTML = html;
-    })
-    .catch(err => {
-      statusDiv.innerHTML = '<div style="color:red;">Fehler bei Update-Prüfung: ' + err.message + '</div>';
-    });
-}
-</script>
-</body></html>)";
+    std::string html = WebUiHelper::buildRootHtml(configManager, versionStr, buildInfo, runningSlot, TARGET_BIN_NAME);
 
     httpd_resp_set_type(req, "text/html");
     httpd_resp_send(req, html.c_str(), html.length());
@@ -403,18 +135,9 @@ esp_err_t WebServer::savePostHandler(httpd_req_t *req)
     }
 
     std::map<std::string, std::string> params;
-    parseFormBody(postBody, params);
+    WebUiHelper::parseFormBody(postBody, params);
 
-    if (params.find("wifi_ssid") != params.end()) configManager.m_wifiSsid = params["wifi_ssid"];
-    if (params.find("wifi_pass") != params.end()) configManager.m_wifiPassword = params["wifi_pass"];
-    if (params.find("mqtt_server") != params.end()) configManager.m_mqttServer = params["mqtt_server"];
-    if (params.find("mqtt_port") != params.end()) configManager.m_mqttPort = std::atoi(params["mqtt_port"].c_str());
-    if (params.find("mqtt_user") != params.end()) configManager.m_mqttUser = params["mqtt_user"];
-    if (params.find("mqtt_pass") != params.end()) configManager.m_mqttPassword = params["mqtt_pass"];
-    if (params.find("mqtt_topic") != params.end()) configManager.m_mqttTopic = params["mqtt_topic"];
-    if (params.find("read_interval_s") != params.end()) configManager.m_readIntervalSeconds = std::atoi(params["read_interval_s"].c_str());
-
-    configManager.m_dummyMode = (params.find("dummy_mode") != params.end() && params["dummy_mode"] == "1");
+    WebUiHelper::applyConfigFormParams(params, configManager);
 
     configManager.saveConfig();
 
@@ -574,9 +297,9 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
     }
 
     std::map<std::string, std::string> params;
-    parseFormBody(postBody, params);
+    WebUiHelper::parseFormBody(postBody, params);
 
-       if (params.find("url") != params.end() && !params["url"].empty())
+    if (params.find("url") != params.end() && !params["url"].empty())
     {
         pendingPullUrl = params["url"];
         ESP_LOGI(TAG, "Pull-OTA requested for URL: %s", pendingPullUrl.c_str());
@@ -804,7 +527,7 @@ esp_err_t WebServer::saveRepoPostHandler(httpd_req_t *req)
     }
 
     std::map<std::string, std::string> params;
-    parseFormBody(postBody, params);
+    WebUiHelper::parseFormBody(postBody, params);
 
     if (params.find("gh_repo") != params.end()) configManager.m_githubRepo = params["gh_repo"];
     configManager.m_githubAutoCheck = (params.find("gh_auto_check") != params.end() && params["gh_auto_check"] == "1");

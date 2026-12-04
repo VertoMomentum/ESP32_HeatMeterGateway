@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_app_desc.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 static const char *TAG = "MqttHandler";
@@ -16,6 +17,27 @@ extern TelnetServer telnetServer;
 extern MeterT550 meterT550;
 
 static MqttHandler *mqttHandlerInstance = nullptr;
+
+static const char *connectReturnCodeToString(esp_mqtt_connect_return_code_t returnCode)
+{
+    switch (returnCode)
+    {
+        case MQTT_CONNECTION_ACCEPTED:
+            return "Connection accepted";
+        case MQTT_CONNECTION_REFUSE_PROTOCOL:
+            return "Wrong protocol";
+        case MQTT_CONNECTION_REFUSE_ID_REJECTED:
+            return "ID rejected";
+        case MQTT_CONNECTION_REFUSE_SERVER_UNAVAILABLE:
+            return "Server unavailable";
+        case MQTT_CONNECTION_REFUSE_BAD_USERNAME:
+            return "Bad username";
+        case MQTT_CONNECTION_REFUSE_NOT_AUTHORIZED:
+            return "Not authorized";
+        default:
+            return "Unknown reason";
+    }
+}
 
 void triggerMqttPublish()
 {
@@ -93,7 +115,53 @@ void MqttHandler::mqttEventHandler(void *handlerArgs, esp_event_base_t base, int
 
         case MQTT_EVENT_ERROR:
         {
-            ESP_LOGE(TAG, "MQTT error occurred");
+            if (event != nullptr && event->error_handle != nullptr)
+            {
+                const esp_mqtt_error_codes_t *errorHandle = event->error_handle;
+                switch (errorHandle->error_type)
+                {
+                    case MQTT_ERROR_TYPE_CONNECTION_REFUSED:
+                    {
+                        const char *reason = connectReturnCodeToString(errorHandle->connect_return_code);
+                        ESP_LOGE(TAG, "MQTT connection refused: %s (code %d)",
+                                 reason, static_cast<int>(errorHandle->connect_return_code));
+                        std::string telnetMsg = std::string("[MQTT] Connection refused: ") + reason + "\r\n";
+                        telnetServer.telnetPrint(telnetMsg);
+                        break;
+                    }
+
+                    case MQTT_ERROR_TYPE_TCP_TRANSPORT:
+                    {
+                        unsigned int tlsErr = static_cast<unsigned int>(errorHandle->esp_tls_last_esp_err);
+                        int sockErrno = errorHandle->esp_transport_sock_errno;
+                        ESP_LOGE(TAG, "MQTT TCP transport error: esp_tls_last_esp_err=0x%x (%s), sock_errno=%d (%s)",
+                                 tlsErr, esp_err_to_name(errorHandle->esp_tls_last_esp_err),
+                                 sockErrno, strerror(sockErrno));
+                        char telnetBuf[160];
+                        snprintf(telnetBuf, sizeof(telnetBuf),
+                                 "[MQTT] TCP transport error: esp_tls_last_esp_err=0x%x (%s), sock_errno=%d (%s)\r\n",
+                                 tlsErr, esp_err_to_name(errorHandle->esp_tls_last_esp_err),
+                                 sockErrno, strerror(sockErrno));
+                        telnetServer.telnetPrint(telnetBuf);
+                        break;
+                    }
+
+                    default:
+                    {
+                        int errorType = static_cast<int>(errorHandle->error_type);
+                        ESP_LOGE(TAG, "MQTT error occurred (error_type=%d)", errorType);
+                        std::string telnetMsg = "[MQTT] Error occurred (error_type=" +
+                                                std::to_string(errorType) + ")\r\n";
+                        telnetServer.telnetPrint(telnetMsg);
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                ESP_LOGE(TAG, "MQTT error occurred (no error details)");
+                telnetServer.telnetPrint("[MQTT] Error occurred (no error details)\r\n");
+            }
             break;
         }
 

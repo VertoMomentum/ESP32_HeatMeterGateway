@@ -66,6 +66,7 @@ static MqttHandler *testMqttHandler = nullptr;
 void setUp(void)
 {
     g_publishedMqttMessages.clear();
+    g_telnetMessages.clear();
     configManager.m_mqttServer = "192.168.1.100";
     configManager.m_mqttPort = 1883;
     configManager.m_mqttTopic = "ultraheat/state";
@@ -80,6 +81,7 @@ void setUp(void)
     connEvent.event_id = MQTT_EVENT_CONNECTED;
     MqttHandler::mqttEventHandler(testMqttHandler, nullptr, MQTT_EVENT_CONNECTED, &connEvent);
     g_publishedMqttMessages.clear();
+    g_telnetMessages.clear();
 }
 
 void tearDown(void)
@@ -91,6 +93,7 @@ void tearDown(void)
     }
     meterT550.clearJsonData();
     g_publishedMqttMessages.clear();
+    g_telnetMessages.clear();
 }
 
 void test_ha_discovery_total_count(void)
@@ -325,6 +328,94 @@ void test_setup_with_credentials_and_empty_broker(void)
     TEST_ASSERT_FALSE(emptyHandler.isConnected());
 }
 
+void test_mqtt_error_connection_refused_logs_to_telnet(void)
+{
+    struct RefusalCase
+    {
+        esp_mqtt_connect_return_code_t code;
+        const char *expectedMessage;
+    };
+
+    const RefusalCase cases[] = {
+        {MQTT_CONNECTION_ACCEPTED, "[MQTT] Connection refused: Connection accepted\r\n"},
+        {MQTT_CONNECTION_REFUSE_PROTOCOL, "[MQTT] Connection refused: Wrong protocol\r\n"},
+        {MQTT_CONNECTION_REFUSE_ID_REJECTED, "[MQTT] Connection refused: ID rejected\r\n"},
+        {MQTT_CONNECTION_REFUSE_SERVER_UNAVAILABLE, "[MQTT] Connection refused: Server unavailable\r\n"},
+        {MQTT_CONNECTION_REFUSE_BAD_USERNAME, "[MQTT] Connection refused: Bad username\r\n"},
+        {MQTT_CONNECTION_REFUSE_NOT_AUTHORIZED, "[MQTT] Connection refused: Not authorized\r\n"},
+        {static_cast<esp_mqtt_connect_return_code_t>(99), "[MQTT] Connection refused: Unknown reason\r\n"}
+    };
+
+    for (const RefusalCase &testCase : cases)
+    {
+        g_telnetMessages.clear();
+        esp_mqtt_error_codes_t errorCodes = {};
+        errorCodes.error_type = MQTT_ERROR_TYPE_CONNECTION_REFUSED;
+        errorCodes.connect_return_code = testCase.code;
+
+        esp_mqtt_event_t errEvent = {};
+        errEvent.event_id = MQTT_EVENT_ERROR;
+        errEvent.error_handle = &errorCodes;
+
+        MqttHandler::mqttEventHandler(testMqttHandler, nullptr, MQTT_EVENT_ERROR, &errEvent);
+
+        TEST_ASSERT_EQUAL_INT(1, g_telnetMessages.size());
+        TEST_ASSERT_EQUAL_STRING(testCase.expectedMessage, g_telnetMessages[0].c_str());
+    }
+}
+
+void test_mqtt_error_tcp_transport_and_other_types(void)
+{
+    g_telnetMessages.clear();
+    esp_mqtt_error_codes_t tcpError = {};
+    tcpError.error_type = MQTT_ERROR_TYPE_TCP_TRANSPORT;
+    tcpError.esp_tls_last_esp_err = ESP_FAIL;
+    tcpError.esp_transport_sock_errno = 113;
+
+    esp_mqtt_event_t tcpEvent = {};
+    tcpEvent.event_id = MQTT_EVENT_ERROR;
+    tcpEvent.error_handle = &tcpError;
+
+    MqttHandler::mqttEventHandler(testMqttHandler, nullptr, MQTT_EVENT_ERROR, &tcpEvent);
+
+    TEST_ASSERT_EQUAL_INT(1, g_telnetMessages.size());
+    TEST_ASSERT_TRUE(g_telnetMessages[0].find("[MQTT] TCP transport error:") != std::string::npos);
+    TEST_ASSERT_TRUE(g_telnetMessages[0].find("ESP_FAIL") != std::string::npos);
+    TEST_ASSERT_TRUE(g_telnetMessages[0].find("sock_errno=113") != std::string::npos);
+
+    g_telnetMessages.clear();
+    esp_mqtt_error_codes_t otherError = {};
+    otherError.error_type = MQTT_ERROR_TYPE_SUBSCRIBE_FAILED;
+
+    esp_mqtt_event_t otherEvent = {};
+    otherEvent.event_id = MQTT_EVENT_ERROR;
+    otherEvent.error_handle = &otherError;
+
+    MqttHandler::mqttEventHandler(testMqttHandler, nullptr, MQTT_EVENT_ERROR, &otherEvent);
+
+    TEST_ASSERT_EQUAL_INT(1, g_telnetMessages.size());
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Error occurred (error_type=3)\r\n", g_telnetMessages[0].c_str());
+}
+
+void test_mqtt_error_null_event_and_null_error_handle(void)
+{
+    g_telnetMessages.clear();
+    esp_mqtt_event_t nullHandleEvent = {};
+    nullHandleEvent.event_id = MQTT_EVENT_ERROR;
+    nullHandleEvent.error_handle = nullptr;
+
+    MqttHandler::mqttEventHandler(testMqttHandler, nullptr, MQTT_EVENT_ERROR, &nullHandleEvent);
+
+    TEST_ASSERT_EQUAL_INT(1, g_telnetMessages.size());
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Error occurred (no error details)\r\n", g_telnetMessages[0].c_str());
+
+    g_telnetMessages.clear();
+    MqttHandler::mqttEventHandler(testMqttHandler, nullptr, MQTT_EVENT_ERROR, nullptr);
+
+    TEST_ASSERT_EQUAL_INT(1, g_telnetMessages.size());
+    TEST_ASSERT_EQUAL_STRING("[MQTT] Error occurred (no error details)\r\n", g_telnetMessages[0].c_str());
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -341,5 +432,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_mqtt_events_and_commands);
     RUN_TEST(test_send_update_state_and_empty_state);
     RUN_TEST(test_setup_with_credentials_and_empty_broker);
+    RUN_TEST(test_mqtt_error_connection_refused_logs_to_telnet);
+    RUN_TEST(test_mqtt_error_tcp_transport_and_other_types);
+    RUN_TEST(test_mqtt_error_null_event_and_null_error_handle);
     return UNITY_END();
 }

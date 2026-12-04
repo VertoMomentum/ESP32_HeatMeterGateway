@@ -177,11 +177,14 @@ telnet <ESP-IP> 23
 Host-based unit tests run in the PlatformIO `native` environment using the Unity test framework and GCC `gcov` instrumentation (no third-party coverage services required):
 
 ```bash
-# Run unit tests and automatically update docs/coverage.svg
+# Run unit tests and print accumulated line coverage
 pio test -e native -v
 
-# Print detailed per-file coverage report and regenerate badge
+# Print detailed per-file coverage report and generate badge (.pio/build/native/coverage.svg)
 python3 scripts/generate_coverage.py
+
+# Enforce a minimum line coverage threshold (exits with code 1 if below threshold)
+python3 scripts/generate_coverage.py --min-coverage 80
 ```
 
 ---

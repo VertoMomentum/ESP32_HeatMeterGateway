@@ -189,6 +189,13 @@ python3 scripts/generate_coverage.py --min-coverage 80
 
 ---
 
+## Development & AI Worker Automation
+
+- **Coding Standards:** All contributions must follow [CODING_STANDARDS.md](CODING_STANDARDS.md).
+- **AI Worker Operation Guide:** Maintainer instructions for operating the self-hosted AI workflows (`AI Issue Solver` and `AI PR Assistant`), resolving merge conflicts, selecting models, and troubleshooting are documented in **[docs/AI_WORKER_GUIDE.md](docs/AI_WORKER_GUIDE.md)**.
+
+---
+
 ## License & Attribution
 
 This project is licensed under the **[MIT License](LICENSE)** - see the [LICENSE](LICENSE) file for details.

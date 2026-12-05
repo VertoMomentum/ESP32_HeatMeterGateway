@@ -7,6 +7,7 @@
 #include "WifiManager.h"
 #include "FirmwareValidator.h"
 #include "UpdateCheckHelper.h"
+#include "PullOtaHelper.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_ota_ops.h"
@@ -32,6 +33,7 @@ std::string WebServer::s_latestDownloadUrl = "";
 std::string WebServer::s_latestReleaseUrl = "";
 std::string WebServer::s_latestReleaseTitle = "";
 std::atomic<bool> WebServer::s_isUpdateCheckRunning(false);
+std::atomic<bool> WebServer::s_isPullUpdateRunning(false);
 
 void WebServer::restartTask(void *pvParameters)
 {
@@ -65,14 +67,21 @@ static const char *TARGET_BIN_NAME = "firmware-esp32-c3.bin";
 
 void WebServer::pullUpdateTask(void *pvParameters)
 {
-    ESP_LOGI(TAG, "Starting Pull-OTA process for: %s", pendingPullUrl.c_str());
-    telnetServer.telnetPrint("[OTA] Starting remote download from URL...\r\n");
+    (void)pvParameters;
+
+    // Copy pendingPullUrl into local storage before starting HTTP client operations
+    std::string url = pendingPullUrl;
+    uint32_t freeHeap = esp_get_free_heap_size();
+
+    ESP_LOGI(TAG, "Starting Pull-OTA (free heap: %lu bytes) for: %s",
+             static_cast<unsigned long>(freeHeap), url.c_str());
+    telnetServer.telnetPrint(PullOtaHelper::formatStartMessage(url, freeHeap));
 
     esp_http_client_config_t httpConfig = {};
-    httpConfig.url = pendingPullUrl.c_str();
-    httpConfig.timeout_ms = 30000;
-    httpConfig.buffer_size = 4096;
-    httpConfig.buffer_size_tx = 1024;
+    httpConfig.url = url.c_str();
+    httpConfig.timeout_ms = PullOtaHelper::kHttpTimeoutMs;
+    httpConfig.buffer_size = PullOtaHelper::kHttpRxBufferSize;
+    httpConfig.buffer_size_tx = PullOtaHelper::kHttpTxBufferSize;
     httpConfig.crt_bundle_attach = esp_crt_bundle_attach;
     httpConfig.max_redirection_count = 5;
     httpConfig.keep_alive_enable = true;
@@ -81,17 +90,102 @@ void WebServer::pullUpdateTask(void *pvParameters)
     otaConfig.http_config = &httpConfig;
     otaConfig.http_client_init_cb = &WebServer::httpClientInitCb;
 
-    esp_err_t ret = esp_https_ota(&otaConfig);
+    auto logStageError = [](const char *stage, esp_err_t err)
+    {
+        const char *errName = esp_err_to_name(err);
+        ESP_LOGE(TAG, "HTTPS OTA failed at stage '%s': %s (0x%x)", stage, errName, err);
+        telnetServer.telnetPrint(PullOtaHelper::formatStageErrorMessage(stage, errName));
+    };
+
+    esp_https_ota_handle_t otaHandle = nullptr;
+    esp_err_t ret = esp_https_ota_begin(&otaConfig, &otaHandle);
+    if (ret != ESP_OK || otaHandle == nullptr)
+    {
+        logStageError("begin", (ret != ESP_OK) ? ret : ESP_FAIL);
+        s_isPullUpdateRunning.store(false);
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    int totalImageSize = esp_https_ota_get_image_size(otaHandle);
+    esp_app_desc_t newAppInfo = {};
+    ret = esp_https_ota_get_img_desc(otaHandle, &newAppInfo);
+    if (ret != ESP_OK)
+    {
+        logStageError("get_img_desc", ret);
+        esp_https_ota_abort(otaHandle);
+        s_isPullUpdateRunning.store(false);
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    std::string targetVersion = PullOtaHelper::extractBoundedString(newAppInfo.version, sizeof(newAppInfo.version));
+    ESP_LOGI(TAG, "Pull-OTA target firmware version: %s (size: %d bytes)",
+             targetVersion.c_str(), totalImageSize);
+    telnetServer.telnetPrint(PullOtaHelper::formatImageInfoMessage(targetVersion, totalImageSize));
+
+    int lastReportedStep = 0;
+    while (true)
+    {
+        ret = esp_https_ota_perform(otaHandle);
+        if (ret != ESP_ERR_HTTPS_OTA_IN_PROGRESS)
+        {
+            break;
+        }
+
+        int bytesRead = esp_https_ota_get_image_len_read(otaHandle);
+        if (PullOtaHelper::shouldLogProgressMilestone(bytesRead, totalImageSize, lastReportedStep))
+        {
+            std::string progressMsg = PullOtaHelper::formatProgressMessage(bytesRead, totalImageSize);
+            ESP_LOGI(TAG, "Pull-OTA progress: %d/%d bytes", bytesRead, totalImageSize);
+            telnetServer.telnetPrint(progressMsg);
+        }
+
+        // Yield between chunks so higher-priority httpd and telnet tasks stay responsive
+        vTaskDelay(pdMS_TO_TICKS(PullOtaHelper::kChunkYieldDelayMs));
+    }
+
+    if (ret != ESP_OK)
+    {
+        logStageError("perform", ret);
+        esp_https_ota_abort(otaHandle);
+        s_isPullUpdateRunning.store(false);
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    int finalBytesRead = esp_https_ota_get_image_len_read(otaHandle);
+    if (PullOtaHelper::shouldLogProgressMilestone(finalBytesRead, totalImageSize, lastReportedStep))
+    {
+        std::string progressMsg = PullOtaHelper::formatProgressMessage(finalBytesRead, totalImageSize);
+        ESP_LOGI(TAG, "Pull-OTA progress: %d/%d bytes", finalBytesRead, totalImageSize);
+        telnetServer.telnetPrint(progressMsg);
+    }
+
+    if (!esp_https_ota_is_complete_data_received(otaHandle))
+    {
+        logStageError("verify_complete", ESP_FAIL);
+        esp_https_ota_abort(otaHandle);
+        s_isPullUpdateRunning.store(false);
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    ret = esp_https_ota_finish(otaHandle);
     if (ret == ESP_OK)
     {
         ESP_LOGI(TAG, "OTA update successful. Rebooting in 3 seconds...");
         telnetServer.telnetPrint("[OTA] Update successful. Rebooting in 3 seconds...\r\n");
-        xTaskCreate(&WebServer::restartTask, "restartTask", 4096, nullptr, 5, nullptr);
+        if (xTaskCreate(&WebServer::restartTask, "restartTask", 4096, nullptr, 5, nullptr) != pdPASS)
+        {
+            ESP_LOGE(TAG, "Failed to create restartTask, rebooting directly...");
+            esp_restart();
+        }
     }
     else
     {
-        ESP_LOGE(TAG, "HTTPS OTA failed: %s", esp_err_to_name(ret));
-        telnetServer.telnetPrint("[OTA] HTTPS OTA failed\r\n");
+        logStageError("finish", ret);
+        s_isPullUpdateRunning.store(false);
     }
 
     vTaskDelete(nullptr);
@@ -304,6 +398,18 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
 
     if (params.find("url") != params.end() && !params["url"].empty())
     {
+        bool expected = false;
+        if (!s_isPullUpdateRunning.compare_exchange_strong(expected, true))
+        {
+            ESP_LOGW(TAG, "Pull-OTA already in progress, rejecting concurrent request");
+            telnetServer.telnetPrint("[OTA] Pull-OTA already in progress\r\n");
+            httpd_resp_set_status(req, "409 Conflict");
+            httpd_resp_set_type(req, "text/plain");
+            httpd_resp_set_hdr(req, "Connection", "close");
+            httpd_resp_sendstr(req, "Pull-OTA update already in progress");
+            return ESP_OK;
+        }
+
         pendingPullUrl = params["url"];
         ESP_LOGI(TAG, "Pull-OTA requested for URL: %s", pendingPullUrl.c_str());
 
@@ -312,9 +418,20 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
                                "<p>Check Telnet log for real-time progress. ESP will reboot on success.</p></body></html>";
 
         httpd_resp_set_type(req, "text/html");
+        httpd_resp_set_hdr(req, "Connection", "close");
         httpd_resp_send(req, response.c_str(), response.length());
 
-        xTaskCreate(&WebServer::pullUpdateTask, "pullUpdateTask", 8192, nullptr, 5, nullptr);
+        if (xTaskCreate(&WebServer::pullUpdateTask,
+                        "pullUpdateTask",
+                        8192,
+                        nullptr,
+                        PullOtaHelper::kTaskPriority,
+                        nullptr) != pdPASS)
+        {
+            s_isPullUpdateRunning.store(false);
+            ESP_LOGE(TAG, "Failed to create pullUpdateTask");
+            telnetServer.telnetPrint("[OTA] Failed to start pull update task\r\n");
+        }
         return ESP_OK;
     }
 
@@ -324,6 +441,8 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
 
 void WebServer::setup()
 {
+    s_isPullUpdateRunning.store(false);
+
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 8;
     config.stack_size = 8192;
@@ -410,8 +529,27 @@ void WebServer::installLatestUpdate()
         telnetServer.telnetPrint("[OTA] No update available to install\r\n");
         return;
     }
+
+    bool expected = false;
+    if (!s_isPullUpdateRunning.compare_exchange_strong(expected, true))
+    {
+        ESP_LOGW(TAG, "Pull-OTA already in progress, skipping installLatestUpdate request");
+        telnetServer.telnetPrint("[OTA] Pull-OTA already in progress\r\n");
+        return;
+    }
+
     pendingPullUrl = s_latestDownloadUrl;
-    xTaskCreate(&WebServer::pullUpdateTask, "pullUpdateTask", 8192, nullptr, 5, nullptr);
+    if (xTaskCreate(&WebServer::pullUpdateTask,
+                    "pullUpdateTask",
+                    8192,
+                    nullptr,
+                    PullOtaHelper::kTaskPriority,
+                    nullptr) != pdPASS)
+    {
+        s_isPullUpdateRunning.store(false);
+        ESP_LOGE(TAG, "Failed to create pullUpdateTask");
+        telnetServer.telnetPrint("[OTA] Failed to start pull update task\r\n");
+    }
 }
 
 void WebServer::performUpdateCheck()

@@ -3,7 +3,7 @@
 This guide explains how to operate the self-hosted GitHub Actions AI Worker workflows in this repository:
 
 - **[AI Issue Solver](../.github/workflows/issue-solver.yml)** — autonomously implements GitHub issues and opens a pull request.
-- **[AI PR Assistant](../.github/workflows/pr-assistant.yml)** — updates existing pull requests from `/ai` review comments and resolves merge conflicts.
+- **[AI PR Assistant](../.github/workflows/pr-assistant.yml)** — updates existing pull requests from `/ai` review comments or manual `workflow_dispatch` runs, and resolves merge conflicts.
 
 ---
 
@@ -25,10 +25,10 @@ Both workflows execute the Antigravity CLI (`agy`) inside an ephemeral container
 
 | Model Name | Availability | Notes |
 |---|---|---|
-| `gemini-4-neon-high` | `AI Issue Solver` (default) & `AI PR Assistant` (fixed) | Default high-reasoning model for both workflows |
-| `gemini-4-neon-medium` | `AI Issue Solver` (`workflow_dispatch`) | Faster / lighter Neon variant |
-| `gemini-4-carbon-high` | `AI Issue Solver` (`workflow_dispatch`) | High-reasoning Carbon variant |
-| `gemini-4-carbon-medium` | `AI Issue Solver` (`workflow_dispatch`) | Faster / lighter Carbon variant |
+| `gemini-4-neon-high` | `AI Issue Solver` (default) & `AI PR Assistant` (default) | Default high-reasoning model for both workflows |
+| `gemini-4-neon-medium` | `AI Issue Solver` (`workflow_dispatch`) & `AI PR Assistant` (`/ai --model`, `workflow_dispatch`) | Faster / lighter Neon variant |
+| `gemini-4-carbon-high` | `AI Issue Solver` (`workflow_dispatch`) & `AI PR Assistant` (`/ai --model`, `workflow_dispatch`) | High-reasoning Carbon variant |
+| `gemini-4-carbon-medium` | `AI Issue Solver` (`workflow_dispatch`) & `AI PR Assistant` (`/ai --model`, `workflow_dispatch`) | Faster / lighter Carbon variant |
 
 ### Automatic Verification
 Before anything is committed or pushed, both workflows automatically run the full verification suite inside the sandbox container:
@@ -76,11 +76,26 @@ Workflow name in GitHub UI: **`AI Issue Solver (Self-Hosted ESP32 Sandbox)`**
 Workflow file: [`.github/workflows/pr-assistant.yml`](../.github/workflows/pr-assistant.yml)  
 Workflow name in GitHub UI: **`AI PR Assistant (Self-Hosted ESP32 Sandbox)`**
 
-### How to Trigger
+### Option A: Trigger via PR Comment (`/ai`)
 Post a comment on an **open, same-repository** Pull Request (as `nickelbert`) whose body **starts with `/ai`** (no leading spaces before `/ai`; matching is case-insensitive).
 
-> [!NOTE]
-> **Model & trigger scope:** `pr-assistant.yml` currently triggers **only** on PR comments (`issue_comment`) and uses the fixed model **`gemini-4-neon-high`**. Neither a `--model` comment flag nor a `workflow_dispatch` trigger is currently implemented in `pr-assistant.yml`. To use a different model for PR assistance, update `AGENT_MODEL` in [`.github/workflows/pr-assistant.yml`](../.github/workflows/pr-assistant.yml).
+You can optionally select a Gemini model directly in the comment using `--model <model>` or `--model=<model>`:
+- Allowed models:
+  - `gemini-4-neon-high` *(default)*
+  - `gemini-4-neon-medium`
+  - `gemini-4-carbon-high`
+  - `gemini-4-carbon-medium`
+- The `--model` flag is parsed and stripped from the instruction before being passed to the agent.
+- If `--model` is omitted, the workflow defaults to `gemini-4-neon-high`.
+- If `--model` is missing a value or specifies an unsupported model, the workflow posts an error comment listing the allowed models and aborts immediately.
+
+### Option B: Trigger Manually via `workflow_dispatch`
+1. Go to **Actions → AI PR Assistant (Self-Hosted ESP32 Sandbox) → Run workflow**.
+2. Fill in the inputs:
+   - **`pr_number`** *(required)*: The numeric Pull Request ID (e.g. `53`).
+   - **`instruction`** *(optional)*: Instructions for the AI PR Assistant. Leave empty to merge the latest base branch and resolve any merge conflicts.
+   - **`model`** *(optional)*: Choose one of `gemini-4-neon-high` *(default)*, `gemini-4-neon-medium`, `gemini-4-carbon-high`, or `gemini-4-carbon-medium`.
+3. Click **Run workflow**.
 
 ### Command Examples
 
@@ -88,7 +103,7 @@ Post a comment on an **open, same-repository** Pull Request (as `nickelbert`) wh
 ```text
 /ai
 ```
-When `/ai` is posted with no additional text, the default instruction is:
+When `/ai` is posted with no additional text (or when `instruction` is left empty in `workflow_dispatch`, or only `--model <model>` is supplied), the default instruction is:
 > *"Merge latest `<base_ref>` into this branch and resolve any merge conflicts."*
 
 The workflow merges `origin/<base_ref>` (e.g. `origin/main`) into the PR head branch using `git merge --no-edit`, passes any conflicted files to the agent to resolve every conflict marker (`<<<<<<<`, `=======`, `>>>>>>>`), runs the verification suite, and pushes a merge commit to the PR branch.
@@ -104,20 +119,36 @@ The workflow merges `origin/<base_ref>` (e.g. `origin/main`) into the PR head br
 /ai Rename local variables to camelCase to comply with CODING_STANDARDS.md and guard against nullptr.
 ```
 
-#### 3. Sync with `main` AND apply review changes in one run
+#### 3. Select a specific model in a PR comment
+Both `--model <model>` and `--model=<model>` forms are supported:
+```text
+/ai --model gemini-4-neon-medium Add a unit test for empty OBIS payloads.
+```
+```text
+/ai --model=gemini-4-carbon-high Review memory ownership in WebServer.cpp and fix any leaks.
+```
+```text
+/ai --model gemini-4-carbon-medium
+```
+*(In the last example, because no instruction remains after stripping `--model`, the workflow runs the default merge & conflict-resolution task using `gemini-4-carbon-medium`.)*
+
+#### 4. Sync with `main` AND apply review changes in one run
 Automatic merging of `origin/<base_ref>` is triggered whenever **either**:
 - GitHub reports the PR as `CONFLICTING`, **or**
-- Your `/ai` comment contains any of the keywords (case-insensitive): `rebase`, `merge`, `conflict`, `konflikt`, `update`, `sync`, or `main`.
+- Your instruction (from a `/ai` comment or `workflow_dispatch`) contains any of the keywords (case-insensitive): `rebase`, `merge`, `conflict`, `konflikt`, `update`, `sync`, or `main`.
 
 Example:
 ```text
 /ai Sync with main, resolve any conflicts, and update the README link.
 ```
+```text
+/ai --model=gemini-4-neon-high Sync with main, resolve any conflicts, and update the README link.
+```
 
 ### What Happens Next
-1. The bot posts a start comment indicating whether it is merging the base branch, resolving conflicts, or applying review instructions.
-2. After the agent finishes and all verification checks (`pio test -e native -v`, `esp32-c3`, `esp32-s3`) pass, the workflow verifies that no unresolved conflict markers remain, commits and pushes to the PR branch, and posts a summary comment.
-3. If no new commits are needed, the bot reports that no changes were necessary. On failure, it posts a comment linking directly to the workflow run logs.
+1. The bot posts a start comment indicating whether it is merging the base branch, resolving conflicts, or applying review instructions, along with the selected model.
+2. After the agent finishes and all verification checks (`pio test -e native -v`, `esp32-c3`, `esp32-s3`) pass, the workflow verifies that no unresolved conflict markers remain, commits and pushes to the PR branch, and posts a summary comment including the model used.
+3. If no new commits are needed, the bot reports that no changes were necessary. On failure, it posts a comment reporting the model and linking directly to the workflow run logs.
 
 ---
 
@@ -125,12 +156,14 @@ Example:
 
 | Goal | Workflow | Trigger / Command | Model Behavior |
 |---|---|---|---|
-| Solve issue with default model | `AI Issue Solver` | Add label **`ai-solve`** to issue | `gemini-4-neon-high` |
+| Solve issue with default model | `AI Issue Solver` | Add label **`ai-solve`** to issue | `gemini-4-neon-high` (default) |
 | Solve issue with chosen model | `AI Issue Solver` | **Actions → AI Issue Solver → Run workflow** (`issue_number`, `model`) | Selectable (`neon`/`carbon`, `high`/`medium`) |
 | Re-run issue solver from scratch | `AI Issue Solver` | Remove & re-add `ai-solve` label, or run manually via **Actions** | Force-pushes `fix/issue-<N>` |
-| Sync PR with `main` & resolve conflicts | `AI PR Assistant` | Comment `/ai` on the PR | `gemini-4-neon-high` (fixed) |
-| Apply review feedback / add tests to PR | `AI PR Assistant` | Comment `/ai <instructions>` on the PR | `gemini-4-neon-high` (fixed) |
-| Sync PR with `main` + apply feedback | `AI PR Assistant` | Comment `/ai sync with main and <instructions>` on the PR | `gemini-4-neon-high` (fixed) |
+| Sync PR with `main` & resolve conflicts | `AI PR Assistant` | Comment `/ai` on the PR | `gemini-4-neon-high` (default; overridable with `--model`) |
+| Apply review feedback / add tests to PR | `AI PR Assistant` | Comment `/ai <instructions>` on the PR | `gemini-4-neon-high` (default; overridable with `--model`) |
+| Run PR assistant with chosen model (comment) | `AI PR Assistant` | Comment `/ai --model <model> [instructions]` or `/ai --model=<model> [instructions]` on the PR | Selectable (`neon`/`carbon`, `high`/`medium`) |
+| Sync PR with `main` + apply feedback | `AI PR Assistant` | Comment `/ai sync with main and <instructions>` on the PR | `gemini-4-neon-high` (default; overridable with `--model`) |
+| Assist PR manually via Actions UI | `AI PR Assistant` | **Actions → AI PR Assistant → Run workflow** (`pr_number`, `instruction`, `model`) | Selectable (`neon`/`carbon`, `high`/`medium`) |
 
 ---
 
@@ -171,5 +204,5 @@ If `systemd-timesyncd` is stalled, restart it (`sudo systemctl restart systemd-t
 
 ### Comment or Label Did Not Trigger a Workflow
 - Confirm the action was performed by **`nickelbert`** (other GitHub accounts are intentionally blocked by the `if:` condition).
-- For `AI PR Assistant`, verify the PR is **open**, originates from a branch in **this repository** (not a fork), and the comment starts with **`/ai`** at column 0 (no leading spaces or markdown quotes).
+- For `AI PR Assistant`, verify the PR is **open**, originates from a branch in **this repository** (not a fork), and the comment starts with **`/ai`** at column 0 (no leading spaces or markdown quotes) — or trigger manually via **Actions → AI PR Assistant → Run workflow**.
 - For `AI Issue Solver`, if the `ai-solve` label is already attached, remove and re-add it (or trigger via **Actions → Run workflow**).

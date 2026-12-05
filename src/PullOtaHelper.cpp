@@ -16,6 +16,19 @@ int PullOtaHelper::calculateProgressPercent(int bytesRead, int totalBytes)
     return static_cast<int>(percent);
 }
 
+int PullOtaHelper::clampProgressPercent(int percent)
+{
+    if (percent < 0)
+    {
+        return 0;
+    }
+    if (percent > 100)
+    {
+        return 100;
+    }
+    return percent;
+}
+
 bool PullOtaHelper::shouldLogProgressMilestone(int bytesRead, int totalBytes, int &lastReportedStep)
 {
     if (bytesRead <= 0)

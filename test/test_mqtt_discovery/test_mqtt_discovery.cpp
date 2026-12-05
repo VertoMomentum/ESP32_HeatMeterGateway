@@ -312,6 +312,9 @@ void test_send_update_state_and_empty_state(void)
     cJSON *doc = cJSON_Parse(g_publishedMqttMessages[0].data.c_str());
     TEST_ASSERT_NOT_NULL(doc);
     TEST_ASSERT_EQUAL_STRING("v1.2.0", cJSON_GetObjectItem(doc, "latest_version")->valuestring);
+    cJSON *inProgressItem = cJSON_GetObjectItem(doc, "in_progress");
+    TEST_ASSERT_NOT_NULL(inProgressItem);
+    TEST_ASSERT_TRUE(cJSON_IsFalse(inProgressItem));
     cJSON_Delete(doc);
 }
 
@@ -442,6 +445,9 @@ void test_mqtt_connect_publishes_current_firmware_update_state(void)
     TEST_ASSERT_NOT_NULL(latestItem);
     TEST_ASSERT_EQUAL_STRING(appDesc->version, installedItem->valuestring);
     TEST_ASSERT_EQUAL_STRING(appDesc->version, latestItem->valuestring);
+    cJSON *inProgressItem = cJSON_GetObjectItem(doc, "in_progress");
+    TEST_ASSERT_NOT_NULL(inProgressItem);
+    TEST_ASSERT_TRUE(cJSON_IsFalse(inProgressItem));
     TEST_ASSERT_NULL(cJSON_GetObjectItem(doc, "release_url"));
     TEST_ASSERT_NULL(cJSON_GetObjectItem(doc, "title"));
 
@@ -458,6 +464,101 @@ void test_send_update_state_ignored_when_disconnected(void)
     g_publishedMqttMessages.clear();
     testMqttHandler->sendUpdateState("v2.0.0", "https://github.com/example/release", "Release v2.0.0");
     TEST_ASSERT_EQUAL_INT(0, g_publishedMqttMessages.size());
+}
+
+void test_send_update_state_with_in_progress_percentage_and_clamping(void)
+{
+    g_publishedMqttMessages.clear();
+    testMqttHandler->sendUpdateState("v2.0.0", "https://github.com/example/v2", "Release v2.0.0", 42);
+    TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages.size());
+
+    cJSON *doc = cJSON_Parse(g_publishedMqttMessages[0].data.c_str());
+    TEST_ASSERT_NOT_NULL(doc);
+    TEST_ASSERT_EQUAL_STRING("v2.0.0", cJSON_GetObjectItem(doc, "latest_version")->valuestring);
+    cJSON *inProgress = cJSON_GetObjectItem(doc, "in_progress");
+    TEST_ASSERT_NOT_NULL(inProgress);
+    TEST_ASSERT_TRUE(cJSON_IsNumber(inProgress));
+    TEST_ASSERT_EQUAL_INT(42, inProgress->valueint);
+    cJSON_Delete(doc);
+
+    // Clamp > 100 to 100
+    g_publishedMqttMessages.clear();
+    testMqttHandler->sendUpdateState("v2.0.0", "", "", 150);
+    TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages.size());
+
+    doc = cJSON_Parse(g_publishedMqttMessages[0].data.c_str());
+    TEST_ASSERT_NOT_NULL(doc);
+    inProgress = cJSON_GetObjectItem(doc, "in_progress");
+    TEST_ASSERT_NOT_NULL(inProgress);
+    TEST_ASSERT_TRUE(cJSON_IsNumber(inProgress));
+    TEST_ASSERT_EQUAL_INT(100, inProgress->valueint);
+    cJSON_Delete(doc);
+}
+
+void test_send_update_progress_preserves_metadata_and_resets(void)
+{
+    testMqttHandler->sendUpdateState("v2.1.0", "https://github.com/example/v2.1", "Release v2.1.0");
+    g_publishedMqttMessages.clear();
+
+    // Active progress preserves cached release metadata
+    testMqttHandler->sendUpdateProgress(0);
+    testMqttHandler->sendUpdateProgress(60);
+    testMqttHandler->sendUpdateProgress(100);
+    // Negative progress resets in_progress back to false (e.g. on failure)
+    testMqttHandler->sendUpdateProgress(-1);
+
+    TEST_ASSERT_EQUAL_INT(4, g_publishedMqttMessages.size());
+
+    const int expectedProgress[3] = {0, 60, 100};
+    for (int i = 0; i < 3; ++i)
+    {
+        TEST_ASSERT_EQUAL_STRING("ultraheat/update/state", g_publishedMqttMessages[i].topic.c_str());
+        cJSON *doc = cJSON_Parse(g_publishedMqttMessages[i].data.c_str());
+        TEST_ASSERT_NOT_NULL(doc);
+        TEST_ASSERT_EQUAL_STRING("v2.1.0", cJSON_GetObjectItem(doc, "latest_version")->valuestring);
+        TEST_ASSERT_EQUAL_STRING("https://github.com/example/v2.1", cJSON_GetObjectItem(doc, "release_url")->valuestring);
+        TEST_ASSERT_EQUAL_STRING("Release v2.1.0", cJSON_GetObjectItem(doc, "title")->valuestring);
+        cJSON *inProgress = cJSON_GetObjectItem(doc, "in_progress");
+        TEST_ASSERT_NOT_NULL(inProgress);
+        TEST_ASSERT_TRUE(cJSON_IsNumber(inProgress));
+        TEST_ASSERT_EQUAL_INT(expectedProgress[i], inProgress->valueint);
+        cJSON_Delete(doc);
+    }
+
+    cJSON *resetDoc = cJSON_Parse(g_publishedMqttMessages[3].data.c_str());
+    TEST_ASSERT_NOT_NULL(resetDoc);
+    TEST_ASSERT_EQUAL_STRING("v2.1.0", cJSON_GetObjectItem(resetDoc, "latest_version")->valuestring);
+    cJSON *resetInProgress = cJSON_GetObjectItem(resetDoc, "in_progress");
+    TEST_ASSERT_NOT_NULL(resetInProgress);
+    TEST_ASSERT_TRUE(cJSON_IsFalse(resetInProgress));
+    cJSON_Delete(resetDoc);
+}
+
+void test_send_update_progress_fallback_when_no_prior_state(void)
+{
+    // New handler where sendUpdateState has not been called yet
+    MqttHandler freshHandler;
+    freshHandler.setup();
+
+    // Connected state without calling sendUpdateState first: simulate by passing empty latest version
+    esp_mqtt_event_t connEvent = {};
+    connEvent.event_id = MQTT_EVENT_CONNECTED;
+    MqttHandler::mqttEventHandler(&freshHandler, nullptr, MQTT_EVENT_CONNECTED, &connEvent);
+    freshHandler.sendUpdateState("", "", "");
+    g_publishedMqttMessages.clear();
+
+    freshHandler.sendUpdateProgress(25);
+    TEST_ASSERT_EQUAL_INT(1, g_publishedMqttMessages.size());
+
+    const esp_app_desc_t *appDesc = esp_app_get_description();
+    cJSON *doc = cJSON_Parse(g_publishedMqttMessages[0].data.c_str());
+    TEST_ASSERT_NOT_NULL(doc);
+    TEST_ASSERT_EQUAL_STRING(appDesc->version, cJSON_GetObjectItem(doc, "latest_version")->valuestring);
+    cJSON *inProgress = cJSON_GetObjectItem(doc, "in_progress");
+    TEST_ASSERT_NOT_NULL(inProgress);
+    TEST_ASSERT_TRUE(cJSON_IsNumber(inProgress));
+    TEST_ASSERT_EQUAL_INT(25, inProgress->valueint);
+    cJSON_Delete(doc);
 }
 
 int main(int argc, char **argv)
@@ -481,5 +582,8 @@ int main(int argc, char **argv)
     RUN_TEST(test_mqtt_error_null_event_and_null_error_handle);
     RUN_TEST(test_mqtt_connect_publishes_current_firmware_update_state);
     RUN_TEST(test_send_update_state_ignored_when_disconnected);
+    RUN_TEST(test_send_update_state_with_in_progress_percentage_and_clamping);
+    RUN_TEST(test_send_update_progress_preserves_metadata_and_resets);
+    RUN_TEST(test_send_update_progress_fallback_when_no_prior_state);
     return UNITY_END();
 }

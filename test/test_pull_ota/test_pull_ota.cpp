@@ -44,6 +44,17 @@ void test_calculate_progress_percent_valid_and_edge_cases(void)
     TEST_ASSERT_EQUAL_INT(-1, PullOtaHelper::calculateProgressPercent(-5, 1000));
 }
 
+void test_clamp_progress_percent(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, PullOtaHelper::clampProgressPercent(-100));
+    TEST_ASSERT_EQUAL_INT(0, PullOtaHelper::clampProgressPercent(-1));
+    TEST_ASSERT_EQUAL_INT(0, PullOtaHelper::clampProgressPercent(0));
+    TEST_ASSERT_EQUAL_INT(42, PullOtaHelper::clampProgressPercent(42));
+    TEST_ASSERT_EQUAL_INT(100, PullOtaHelper::clampProgressPercent(100));
+    TEST_ASSERT_EQUAL_INT(100, PullOtaHelper::clampProgressPercent(101));
+    TEST_ASSERT_EQUAL_INT(100, PullOtaHelper::clampProgressPercent(500));
+}
+
 void test_progress_milestones_known_size(void)
 {
     int lastStep = 0;
@@ -137,6 +148,7 @@ int main(int argc, char **argv)
     UNITY_BEGIN();
     RUN_TEST(test_configuration_constants);
     RUN_TEST(test_calculate_progress_percent_valid_and_edge_cases);
+    RUN_TEST(test_clamp_progress_percent);
     RUN_TEST(test_progress_milestones_known_size);
     RUN_TEST(test_progress_milestones_unknown_size);
     RUN_TEST(test_extract_bounded_string);

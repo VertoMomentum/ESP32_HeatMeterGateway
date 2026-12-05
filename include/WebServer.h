@@ -19,6 +19,7 @@ private:
     static std::string s_latestReleaseTitle;
     static std::string s_bootId;
     static std::atomic<bool> s_isUpdateCheckRunning;
+    static std::atomic<bool> s_isPullUpdateRunning;
     static std::atomic<WebUiHelper::OtaState> s_otaState;
     static std::atomic<esp_err_t> s_otaErrorCode;
     static esp_err_t httpClientInitCb(esp_http_client_handle_t http_client);

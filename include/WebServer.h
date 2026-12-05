@@ -23,8 +23,15 @@ private:
     static std::atomic<WebUiHelper::OtaState> s_otaState;
     static std::atomic<esp_err_t> s_otaErrorCode;
     static std::atomic<int> s_otaProgress;
-    static esp_err_t httpClientInitCb(esp_http_client_handle_t http_client);
+    static esp_err_t httpClientInitCb(esp_http_client_handle_t httpClient);
+    static esp_err_t sendEmbeddedAsset(httpd_req_t *req,
+                                       const uint8_t *start,
+                                       const uint8_t *end,
+                                       const char *contentType);
     static esp_err_t rootGetHandler(httpd_req_t *req);
+    static esp_err_t styleGetHandler(httpd_req_t *req);
+    static esp_err_t appJsGetHandler(httpd_req_t *req);
+    static esp_err_t configGetHandler(httpd_req_t *req);
     static esp_err_t statusGetHandler(httpd_req_t *req);
     static esp_err_t savePostHandler(httpd_req_t *req);
     static esp_err_t updatePostHandler(httpd_req_t *req);

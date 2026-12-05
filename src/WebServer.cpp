@@ -28,6 +28,14 @@ static const char *TAG = "WebServer";
 extern ConfigManager configManager;
 extern TelnetServer telnetServer;
 
+// Embedded frontend assets linked via EMBED_TXTFILES in src/CMakeLists.txt
+extern const uint8_t indexHtmlStart[] asm("_binary_index_html_start");
+extern const uint8_t indexHtmlEnd[] asm("_binary_index_html_end");
+extern const uint8_t styleCssStart[] asm("_binary_style_css_start");
+extern const uint8_t styleCssEnd[] asm("_binary_style_css_end");
+extern const uint8_t appJsStart[] asm("_binary_app_js_start");
+extern const uint8_t appJsEnd[] asm("_binary_app_js_end");
+
 std::string WebServer::pendingPullUrl = "";
 std::string WebServer::s_latestFoundVersion = "";
 std::string WebServer::s_latestDownloadUrl = "";
@@ -58,9 +66,9 @@ void WebServer::restartTask(void *pvParameters)
     esp_restart();
 }
 
-esp_err_t WebServer::httpClientInitCb(esp_http_client_handle_t http_client)
+esp_err_t WebServer::httpClientInitCb(esp_http_client_handle_t httpClient)
 {
-    esp_http_client_set_header(http_client, "User-Agent", "ESP32-HeatMeterGateway");
+    esp_http_client_set_header(httpClient, "User-Agent", "ESP32-HeatMeterGateway");
     return ESP_OK;
 }
 
@@ -232,7 +240,39 @@ void WebServer::pullUpdateTask(void *pvParameters)
     vTaskDelete(nullptr);
 }
 
+esp_err_t WebServer::sendEmbeddedAsset(httpd_req_t *req,
+                                       const uint8_t *start,
+                                       const uint8_t *end,
+                                       const char *contentType)
+{
+    size_t length = static_cast<size_t>(end - start);
+    // EMBED_TXTFILES appends a trailing NUL byte that should not be sent over HTTP
+    if (length > 0 && start[length - 1] == '\0')
+    {
+        --length;
+    }
+
+    httpd_resp_set_type(req, contentType);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, reinterpret_cast<const char *>(start), static_cast<ssize_t>(length));
+}
+
 esp_err_t WebServer::rootGetHandler(httpd_req_t *req)
+{
+    return sendEmbeddedAsset(req, indexHtmlStart, indexHtmlEnd, "text/html; charset=utf-8");
+}
+
+esp_err_t WebServer::styleGetHandler(httpd_req_t *req)
+{
+    return sendEmbeddedAsset(req, styleCssStart, styleCssEnd, "text/css; charset=utf-8");
+}
+
+esp_err_t WebServer::appJsGetHandler(httpd_req_t *req)
+{
+    return sendEmbeddedAsset(req, appJsStart, appJsEnd, "application/javascript; charset=utf-8");
+}
+
+esp_err_t WebServer::configGetHandler(httpd_req_t *req)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
     std::string runningSlot = (running != nullptr) ? running->label : "unknown";
@@ -241,11 +281,12 @@ esp_err_t WebServer::rootGetHandler(httpd_req_t *req)
     std::string versionStr = std::string(appDesc->version);
     std::string buildInfo = std::string(appDesc->date) + " " + std::string(appDesc->time);
 
-    std::string html = WebUiHelper::buildRootHtml(
+    std::string json = WebUiHelper::buildConfigJson(
         configManager, versionStr, buildInfo, runningSlot, TARGET_BIN_NAME, s_bootId);
 
-    httpd_resp_set_type(req, "text/html");
-    httpd_resp_send(req, html.c_str(), html.length());
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
+    httpd_resp_send(req, json.c_str(), json.length());
     return ESP_OK;
 }
 
@@ -263,6 +304,7 @@ esp_err_t WebServer::statusGetHandler(httpd_req_t *req)
     std::string json = WebUiHelper::buildStatusJson(s_bootId, currentState, errorStr, currentProgress);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
+    httpd_resp_set_hdr(req, "Connection", "close");
     httpd_resp_send(req, json.c_str(), json.length());
     return ESP_OK;
 }
@@ -301,14 +343,10 @@ esp_err_t WebServer::savePostHandler(httpd_req_t *req)
     ESP_LOGI(TAG, "Configuration updated via web interface. Scheduling reboot...");
 
     s_otaState.store(WebUiHelper::OtaState::Rebooting);
-    std::string response = WebUiHelper::buildRebootHtml(
-        "Saved",
-        "Configuration Saved!",
-        "Restarting ESP... Waiting for device to come back online.",
-        s_bootId,
-        false);
+    std::string response = "{\"status\":\"ok\",\"bootId\":\"" + WebUiHelper::escapeJson(s_bootId) + "\"}";
 
-    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Connection", "close");
     httpd_resp_send(req, response.c_str(), response.length());
 
     xTaskCreate(&WebServer::restartTask, "restartTask", 4096, nullptr, 5, nullptr);
@@ -506,14 +544,9 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
         s_otaProgress.store(0);
         s_otaState.store(WebUiHelper::OtaState::Updating);
 
-        std::string response = WebUiHelper::buildRebootHtml(
-            "Updating",
-            "Pull Update Started!",
-            "Downloading and flashing firmware in the background...",
-            s_bootId,
-            true);
+        std::string response = "{\"status\":\"ok\",\"bootId\":\"" + WebUiHelper::escapeJson(s_bootId) + "\"}";
 
-        httpd_resp_set_type(req, "text/html");
+        httpd_resp_set_type(req, "application/json");
         httpd_resp_set_hdr(req, "Connection", "close");
         httpd_resp_send(req, response.c_str(), response.length());
 
@@ -551,7 +584,7 @@ void WebServer::setup()
     s_isPullUpdateRunning.store(false);
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 8;
+    config.max_uri_handlers = 16;
     config.stack_size = 8192;
     config.lru_purge_enable = true;
 
@@ -563,6 +596,27 @@ void WebServer::setup()
             .handler = &WebServer::rootGetHandler,
             .user_ctx = nullptr};
         httpd_register_uri_handler(m_serverHandle, &rootUri);
+
+        httpd_uri_t styleUri = {
+            .uri = "/style.css",
+            .method = HTTP_GET,
+            .handler = &WebServer::styleGetHandler,
+            .user_ctx = nullptr};
+        httpd_register_uri_handler(m_serverHandle, &styleUri);
+
+        httpd_uri_t appJsUri = {
+            .uri = "/app.js",
+            .method = HTTP_GET,
+            .handler = &WebServer::appJsGetHandler,
+            .user_ctx = nullptr};
+        httpd_register_uri_handler(m_serverHandle, &appJsUri);
+
+        httpd_uri_t configUri = {
+            .uri = "/api/config",
+            .method = HTTP_GET,
+            .handler = &WebServer::configGetHandler,
+            .user_ctx = nullptr};
+        httpd_register_uri_handler(m_serverHandle, &configUri);
 
         httpd_uri_t statusUri = {
             .uri = "/status",

@@ -1,6 +1,11 @@
 #include <unity.h>
+#include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
+
+// Include cJSON implementation for host JSON validation
+#include "cJSON.c"
 
 #include "ConfigManager.h"
 #include "WebUiHelper.h"
@@ -9,6 +14,15 @@
 #include "WebUiHelper.cpp"
 
 static ConfigManager *testConfig = nullptr;
+
+static std::string readTextFile(const std::string &path)
+{
+    std::ifstream file(path);
+    TEST_ASSERT_TRUE_MESSAGE(file.is_open(), ("Failed to open file: " + path).c_str());
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    return buffer.str();
+}
 
 void setUp(void)
 {
@@ -22,19 +36,6 @@ void tearDown(void)
         delete testConfig;
         testConfig = nullptr;
     }
-}
-
-void test_escape_html_special_characters(void)
-{
-    TEST_ASSERT_EQUAL_STRING("", WebUiHelper::escapeHtml("").c_str());
-    TEST_ASSERT_EQUAL_STRING("SimpleText123", WebUiHelper::escapeHtml("SimpleText123").c_str());
-    TEST_ASSERT_EQUAL_STRING("A &amp; B", WebUiHelper::escapeHtml("A & B").c_str());
-    TEST_ASSERT_EQUAL_STRING("&lt;script&gt;", WebUiHelper::escapeHtml("<script>").c_str());
-    TEST_ASSERT_EQUAL_STRING("He said &quot;hi&quot;", WebUiHelper::escapeHtml("He said \"hi\"").c_str());
-    TEST_ASSERT_EQUAL_STRING("O&#39;Reilly", WebUiHelper::escapeHtml("O'Reilly").c_str());
-    TEST_ASSERT_EQUAL_STRING(
-        "&#39;&quot;&amp;&lt;&gt;",
-        WebUiHelper::escapeHtml("'\"&<>").c_str());
 }
 
 void test_url_decode_and_parse_form_body(void)
@@ -52,76 +53,6 @@ void test_url_decode_and_parse_form_body(void)
     TEST_ASSERT_EQUAL_STRING("", params["wifi_pass"].c_str());
     TEST_ASSERT_EQUAL_STRING("u&1", params["mqtt_user"].c_str());
     TEST_ASSERT_EQUAL_STRING("1883", params["mqtt_port"].c_str());
-}
-
-void test_password_placeholder_states(void)
-{
-    TEST_ASSERT_EQUAL_STRING("Not set", WebUiHelper::getPasswordPlaceholder("").c_str());
-    TEST_ASSERT_EQUAL_STRING("Saved (leave empty to keep)", WebUiHelper::getPasswordPlaceholder("secret").c_str());
-}
-
-void test_root_html_never_exposes_passwords(void)
-{
-    testConfig->m_wifiSsid = "MyHomeWifi";
-    testConfig->m_wifiPassword = "UniqueWifiSecretValue987";
-    testConfig->m_mqttServer = "192.168.1.50";
-    testConfig->m_mqttUser = "ha_user";
-    testConfig->m_mqttPassword = "UniqueMqttSecretValue654";
-
-    std::string html = WebUiHelper::buildRootHtml(
-        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin");
-
-    TEST_ASSERT_TRUE(html.find("UniqueWifiSecretValue987") == std::string::npos);
-    TEST_ASSERT_TRUE(html.find("UniqueMqttSecretValue654") == std::string::npos);
-    TEST_ASSERT_TRUE(
-        html.find("<input type='password' name='wifi_pass' placeholder='Saved (leave empty to keep)'>") !=
-        std::string::npos);
-    TEST_ASSERT_TRUE(
-        html.find("<input type='password' name='mqtt_pass' placeholder='Saved (leave empty to keep)'>") !=
-        std::string::npos);
-}
-
-void test_root_html_placeholders_when_passwords_empty(void)
-{
-    testConfig->m_wifiPassword = "";
-    testConfig->m_mqttPassword = "";
-
-    std::string html = WebUiHelper::buildRootHtml(
-        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin");
-
-    TEST_ASSERT_TRUE(
-        html.find("<input type='password' name='wifi_pass' placeholder='Not set'>") != std::string::npos);
-    TEST_ASSERT_TRUE(
-        html.find("<input type='password' name='mqtt_pass' placeholder='Not set'>") != std::string::npos);
-}
-
-void test_root_html_escapes_config_attributes(void)
-{
-    testConfig->m_wifiSsid = "Bob's & \"Alice\" <WiFi>";
-    testConfig->m_mqttServer = "broker'host&1";
-    testConfig->m_mqttUser = "user'\"<>";
-    testConfig->m_mqttTopic = "heat/t550'&<state>";
-    testConfig->m_githubRepo = "Owner's/Repo&Name";
-    testConfig->m_dummyMode = true;
-    testConfig->m_githubAutoCheck = true;
-    testConfig->m_githubAutoUpdate = true;
-    testConfig->m_githubIncludePrerelease = true;
-    testConfig->m_githubIncludeNightly = true;
-
-    std::string html = WebUiHelper::buildRootHtml(
-        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin");
-
-    TEST_ASSERT_TRUE(
-        html.find("name='wifi_ssid' value='Bob&#39;s &amp; &quot;Alice&quot; &lt;WiFi&gt;'") != std::string::npos);
-    TEST_ASSERT_TRUE(
-        html.find("name='mqtt_server' value='broker&#39;host&amp;1'") != std::string::npos);
-    TEST_ASSERT_TRUE(
-        html.find("name='mqtt_user' value='user&#39;&quot;&lt;&gt;'") != std::string::npos);
-    TEST_ASSERT_TRUE(
-        html.find("name='mqtt_topic' value='heat/t550&#39;&amp;&lt;state&gt;'") != std::string::npos);
-    TEST_ASSERT_TRUE(
-        html.find("name='gh_repo' value='Owner&#39;s/Repo&amp;Name'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("name='dummy_mode' value='1' checked>") != std::string::npos);
 }
 
 void test_apply_config_preserves_passwords_on_empty_submit(void)
@@ -273,100 +204,148 @@ void test_build_status_json(void)
         WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Updating, "", 250).c_str());
 }
 
-void test_build_reboot_html_for_config_save(void)
+void test_build_config_json_all_fields_and_types(void)
 {
-    std::string html = WebUiHelper::buildRebootHtml(
-        "Saved",
-        "Configuration Saved!",
-        "Restarting ESP... Waiting for device to come back online.",
-        "a1b2c3d4",
-        false);
+    testConfig->m_wifiSsid = "MyHomeWifi";
+    testConfig->m_wifiPassword = "WifiSecretValue987";
+    testConfig->m_mqttServer = "192.168.1.50";
+    testConfig->m_mqttPort = 1884;
+    testConfig->m_mqttUser = "ha_user";
+    testConfig->m_mqttPassword = "MqttSecretValue654";
+    testConfig->m_mqttTopic = "heat/t550/state";
+    testConfig->m_readIntervalSeconds = 900;
+    testConfig->m_dummyMode = true;
+    testConfig->m_githubRepo = "ExampleOrg/HeatGateway";
+    testConfig->m_githubAutoCheck = true;
+    testConfig->m_githubAutoUpdate = false;
+    testConfig->m_githubIncludePrerelease = true;
+    testConfig->m_githubIncludeNightly = false;
 
-    TEST_ASSERT_TRUE(html.find("<title>Saved</title>") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("<h2>Configuration Saved!</h2>") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Restarting ESP... Waiting for device to come back online.") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("id='rebootSpinner'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("id='rebootStatus'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("id='rebootHint'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("id='otaProgressWrap'") == std::string::npos);
-    TEST_ASSERT_TRUE(html.find("href='/'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("/status?_=") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("window.location.replace('/')") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("startRebootPolling(\"a1b2c3d4\", false);") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("If you changed Wi-Fi settings") != std::string::npos);
+    std::string json = WebUiHelper::buildConfigJson(
+        *testConfig,
+        "v2.1.0",
+        "Dec 05 2026 12:34:56",
+        "ota_1",
+        "firmware-esp32-c3.bin",
+        "deadbeef");
+
+    cJSON *root = cJSON_Parse(json.c_str());
+    TEST_ASSERT_NOT_NULL(root);
+
+    TEST_ASSERT_EQUAL_STRING("v2.1.0", cJSON_GetObjectItem(root, "version")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("Dec 05 2026 12:34:56", cJSON_GetObjectItem(root, "buildInfo")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("ota_1", cJSON_GetObjectItem(root, "runningSlot")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("firmware-esp32-c3.bin", cJSON_GetObjectItem(root, "targetBin")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("deadbeef", cJSON_GetObjectItem(root, "bootId")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("MyHomeWifi", cJSON_GetObjectItem(root, "wifiSsid")->valuestring);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(root, "wifiPasswordSet")));
+    TEST_ASSERT_EQUAL_STRING("192.168.1.50", cJSON_GetObjectItem(root, "mqttServer")->valuestring);
+    TEST_ASSERT_EQUAL_INT(1884, cJSON_GetObjectItem(root, "mqttPort")->valueint);
+    TEST_ASSERT_EQUAL_STRING("ha_user", cJSON_GetObjectItem(root, "mqttUser")->valuestring);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(root, "mqttPasswordSet")));
+    TEST_ASSERT_EQUAL_STRING("heat/t550/state", cJSON_GetObjectItem(root, "mqttTopic")->valuestring);
+    TEST_ASSERT_EQUAL_INT(900, cJSON_GetObjectItem(root, "readIntervalSeconds")->valueint);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(root, "dummyMode")));
+    TEST_ASSERT_EQUAL_STRING("ExampleOrg/HeatGateway", cJSON_GetObjectItem(root, "githubRepo")->valuestring);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(root, "githubAutoCheck")));
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(root, "githubAutoUpdate")));
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(root, "githubIncludePrerelease")));
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(root, "githubIncludeNightly")));
+
+    cJSON_Delete(root);
 }
 
-void test_build_reboot_html_for_pull_update(void)
+void test_build_config_json_never_exposes_passwords(void)
 {
-    std::string html = WebUiHelper::buildRebootHtml(
-        "Updating",
-        "Pull Update Started!",
-        "Downloading and flashing firmware in the background...",
-        "deadbeef",
-        true);
+    testConfig->m_wifiSsid = "MyHomeWifi";
+    testConfig->m_wifiPassword = "UniqueWifiSecretValue987";
+    testConfig->m_mqttUser = "ha_user";
+    testConfig->m_mqttPassword = "UniqueMqttSecretValue654";
 
-    TEST_ASSERT_TRUE(html.find("<title>Updating</title>") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("<h2>Pull Update Started!</h2>") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Check Telnet log for real-time progress.") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("id='otaProgressWrap'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("id='otaProgressBar'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("id='otaProgressText'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("startRebootPolling(\"deadbeef\", true);") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("data.otaState === 'failed'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("data.otaProgress") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Downloading and flashing firmware... ") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("setProgress(100, false);") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("xhr.status === 404") != std::string::npos);
+    std::string jsonWithPasswords = WebUiHelper::buildConfigJson(
+        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin", "1234abcd");
+
+    TEST_ASSERT_TRUE(jsonWithPasswords.find("UniqueWifiSecretValue987") == std::string::npos);
+    TEST_ASSERT_TRUE(jsonWithPasswords.find("UniqueMqttSecretValue654") == std::string::npos);
+
+    cJSON *rootWithPasswords = cJSON_Parse(jsonWithPasswords.c_str());
+    TEST_ASSERT_NOT_NULL(rootWithPasswords);
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(rootWithPasswords, "wifiPassword"));
+    TEST_ASSERT_NULL(cJSON_GetObjectItem(rootWithPasswords, "mqttPassword"));
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(rootWithPasswords, "wifiPasswordSet")));
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(rootWithPasswords, "mqttPasswordSet")));
+    cJSON_Delete(rootWithPasswords);
+
+    testConfig->m_wifiPassword = "";
+    testConfig->m_mqttPassword = "";
+
+    std::string jsonWithoutPasswords = WebUiHelper::buildConfigJson(
+        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin", "1234abcd");
+
+    cJSON *rootWithoutPasswords = cJSON_Parse(jsonWithoutPasswords.c_str());
+    TEST_ASSERT_NOT_NULL(rootWithoutPasswords);
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(rootWithoutPasswords, "wifiPasswordSet")));
+    TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(rootWithoutPasswords, "mqttPasswordSet")));
+    cJSON_Delete(rootWithoutPasswords);
 }
 
-void test_build_reboot_html_escapes_html_and_script_injection(void)
+void test_build_config_json_escapes_special_characters(void)
 {
-    std::string html = WebUiHelper::buildRebootHtml(
-        "<title>Bad</title>",
-        "<b>Heading</b>",
-        "Msg & 'quote'",
-        "\"</script><script>evil()",
-        false);
+    testConfig->m_wifiSsid = "Bob's \"WiFi\" \\ <Home>\nLine2";
+    testConfig->m_mqttServer = "broker\"host\\1\t";
+    testConfig->m_mqttUser = "user\"\\<>";
+    testConfig->m_mqttTopic = "heat/t550\"&<state>\r";
+    testConfig->m_githubRepo = "Owner\"s/Repo\\Name";
+    testConfig->m_dummyMode = false;
+    testConfig->m_githubAutoCheck = false;
+    testConfig->m_githubAutoUpdate = true;
+    testConfig->m_githubIncludePrerelease = false;
+    testConfig->m_githubIncludeNightly = true;
 
-    TEST_ASSERT_TRUE(html.find("&lt;title&gt;Bad&lt;/title&gt;") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("&lt;b&gt;Heading&lt;/b&gt;") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Msg &amp; &#39;quote&#39;") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("</script><script>evil()") == std::string::npos);
-    TEST_ASSERT_TRUE(html.find("\\\"\\u003c/script\\u003e\\u003cscript\\u003eevil()") != std::string::npos);
+    std::string json = WebUiHelper::buildConfigJson(
+        *testConfig,
+        "v1.5.0\"rc1",
+        "2026-01-01\\12:00",
+        "ota_0<slot>",
+        "firmware-\"c3\".bin",
+        "id\"</script>");
+
+    // Script tag closing sequence must remain escaped in raw JSON
+    TEST_ASSERT_TRUE(json.find("</script>") == std::string::npos);
+
+    cJSON *root = cJSON_Parse(json.c_str());
+    TEST_ASSERT_NOT_NULL(root);
+
+    TEST_ASSERT_EQUAL_STRING(testConfig->m_wifiSsid.c_str(), cJSON_GetObjectItem(root, "wifiSsid")->valuestring);
+    TEST_ASSERT_EQUAL_STRING(testConfig->m_mqttServer.c_str(), cJSON_GetObjectItem(root, "mqttServer")->valuestring);
+    TEST_ASSERT_EQUAL_STRING(testConfig->m_mqttUser.c_str(), cJSON_GetObjectItem(root, "mqttUser")->valuestring);
+    TEST_ASSERT_EQUAL_STRING(testConfig->m_mqttTopic.c_str(), cJSON_GetObjectItem(root, "mqttTopic")->valuestring);
+    TEST_ASSERT_EQUAL_STRING(testConfig->m_githubRepo.c_str(), cJSON_GetObjectItem(root, "githubRepo")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("v1.5.0\"rc1", cJSON_GetObjectItem(root, "version")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("2026-01-01\\12:00", cJSON_GetObjectItem(root, "buildInfo")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("ota_0<slot>", cJSON_GetObjectItem(root, "runningSlot")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("firmware-\"c3\".bin", cJSON_GetObjectItem(root, "targetBin")->valuestring);
+    TEST_ASSERT_EQUAL_STRING("id\"</script>", cJSON_GetObjectItem(root, "bootId")->valuestring);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(root, "githubAutoUpdate")));
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(root, "githubIncludeNightly")));
+
+    cJSON_Delete(root);
 }
 
-void test_root_html_push_ota_uses_reboot_polling(void)
+void test_web_assets_exist_and_use_consistent_english_ui(void)
 {
-    std::string html = WebUiHelper::buildRootHtml(
-        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin", "feed1234");
+    std::string html = readTextFile("web/index.html");
+    std::string css = readTextFile("web/style.css");
+    std::string js = readTextFile("web/app.js");
 
-    TEST_ASSERT_TRUE(html.find("function startRebootPolling(initialBootId, isPullUpdate)") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("startRebootPolling(\"feed1234\", false);") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("window.location.replace('/')") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("setTimeout(function() { window.location.href = '/'; }, 5000);") == std::string::npos);
-}
-
-void test_root_html_push_ota_renders_progress_bar_and_upload_handler(void)
-{
-    std::string html = WebUiHelper::buildRootHtml(
-        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin", "feed1234");
-
-    TEST_ASSERT_TRUE(html.find(".progress-track") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find(".progress-fill") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("id='otaProgressBar'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("id='otaProgressText'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Uploading firmware... 0%") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("xhr.upload.onprogress") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("'Uploading firmware... ' + pct + '%'") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("xhr.onerror") != std::string::npos);
-}
-
-void test_root_html_uses_consistent_english_strings(void)
-{
-    std::string html = WebUiHelper::buildRootHtml(
-        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin", "feed1234");
-
-    // Verify expected English labels, buttons, and JavaScript status messages
+    // Verify HTML links standalone assets and provides all sections + inline status view
+    TEST_ASSERT_TRUE(html.find("href=\"/style.css\"") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("src=\"/app.js\"") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id=\"mainView\"") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id=\"statusView\"") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id=\"otaProgressBar\"") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id=\"otaProgressText\"") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id=\"rebootSpinner\"") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("Automatically check for updates") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("Automatically install updates") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("Include prereleases") != std::string::npos);
@@ -375,19 +354,28 @@ void test_root_html_uses_consistent_english_strings(void)
     TEST_ASSERT_TRUE(html.find("Check for Updates") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("Selected Firmware URL") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("Start Manual Pull Update") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("is a factory.bin image and must not be flashed via OTA!") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("exceeds the OTA partition limit (max. 1.5 MB)!") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Repository settings saved!") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Error saving repository settings.") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Please enter a repository.") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Checking GitHub releases for") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("No matching release found with") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("New update available!") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Update to ' + releaseVer + ' now") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Firmware is already up to date") != std::string::npos);
-    TEST_ASSERT_TRUE(html.find("Update check failed:") != std::string::npos);
 
-    // Ensure no legacy German UI strings remain
+    // Verify CSS contains spinner and progress bar styles
+    TEST_ASSERT_TRUE(css.find(".spinner") != std::string::npos);
+    TEST_ASSERT_TRUE(css.find(".progress-track") != std::string::npos);
+    TEST_ASSERT_TRUE(css.find(".progress-fill") != std::string::npos);
+
+    // Verify JS uses all backend endpoints, validation rules, and progress/polling logic
+    TEST_ASSERT_TRUE(js.find("/api/config") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("/status?_=") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("'/save'") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("'/update'") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("'/pull_update'") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("'/save_repo'") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("Saved (leave empty to keep)") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("Not set") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("is a factory.bin image and must not be flashed via OTA!") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("exceeds the OTA partition limit (max. 1.5 MB)!") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("xhr.upload.onprogress") != std::string::npos);
+    TEST_ASSERT_TRUE(js.find("window.location.replace('/')") != std::string::npos);
+
+    // Ensure no legacy German UI strings remain across web assets
+    std::string combined = html + "\n" + js;
     const char *forbiddenGermanStrings[] = {
         "Automatisch",
         "Prerelease einschließen",
@@ -411,7 +399,7 @@ void test_root_html_uses_consistent_english_strings(void)
 
     for (const char *germanStr : forbiddenGermanStrings)
     {
-        TEST_ASSERT_TRUE_MESSAGE(html.find(germanStr) == std::string::npos, germanStr);
+        TEST_ASSERT_TRUE_MESSAGE(combined.find(germanStr) == std::string::npos, germanStr);
     }
 }
 
@@ -421,12 +409,7 @@ int main(int argc, char **argv)
     (void)argv;
 
     UNITY_BEGIN();
-    RUN_TEST(test_escape_html_special_characters);
     RUN_TEST(test_url_decode_and_parse_form_body);
-    RUN_TEST(test_password_placeholder_states);
-    RUN_TEST(test_root_html_never_exposes_passwords);
-    RUN_TEST(test_root_html_placeholders_when_passwords_empty);
-    RUN_TEST(test_root_html_escapes_config_attributes);
     RUN_TEST(test_apply_config_preserves_passwords_on_empty_submit);
     RUN_TEST(test_apply_config_updates_passwords_when_non_empty);
     RUN_TEST(test_apply_config_clears_mqtt_password_when_mqtt_user_empty);
@@ -435,11 +418,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_format_boot_id);
     RUN_TEST(test_ota_state_to_string);
     RUN_TEST(test_build_status_json);
-    RUN_TEST(test_build_reboot_html_for_config_save);
-    RUN_TEST(test_build_reboot_html_for_pull_update);
-    RUN_TEST(test_build_reboot_html_escapes_html_and_script_injection);
-    RUN_TEST(test_root_html_push_ota_uses_reboot_polling);
-    RUN_TEST(test_root_html_push_ota_renders_progress_bar_and_upload_handler);
-    RUN_TEST(test_root_html_uses_consistent_english_strings);
+    RUN_TEST(test_build_config_json_all_fields_and_types);
+    RUN_TEST(test_build_config_json_never_exposes_passwords);
+    RUN_TEST(test_build_config_json_escapes_special_characters);
+    RUN_TEST(test_web_assets_exist_and_use_consistent_english_ui);
     return UNITY_END();
 }

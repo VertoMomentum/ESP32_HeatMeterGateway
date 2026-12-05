@@ -442,11 +442,13 @@ void MqttHandler::sendUpdateState(const std::string &latestVersion,
     if (inProgressPercent >= 0)
     {
         int clampedProgress = std::max(0, std::min(100, inProgressPercent));
-        cJSON_AddNumberToObject(doc, "in_progress", clampedProgress);
+        cJSON_AddTrueToObject(doc, "in_progress");
+        cJSON_AddNumberToObject(doc, "update_percentage", clampedProgress);
     }
     else
     {
         cJSON_AddFalseToObject(doc, "in_progress");
+        cJSON_AddNullToObject(doc, "update_percentage");
     }
 
     char *payload = cJSON_PrintUnformatted(doc);

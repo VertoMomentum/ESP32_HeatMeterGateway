@@ -315,6 +315,9 @@ void test_send_update_state_and_empty_state(void)
     cJSON *inProgressItem = cJSON_GetObjectItem(doc, "in_progress");
     TEST_ASSERT_NOT_NULL(inProgressItem);
     TEST_ASSERT_TRUE(cJSON_IsFalse(inProgressItem));
+    cJSON *updatePercentageItem = cJSON_GetObjectItem(doc, "update_percentage");
+    TEST_ASSERT_NOT_NULL(updatePercentageItem);
+    TEST_ASSERT_TRUE(cJSON_IsNull(updatePercentageItem));
     cJSON_Delete(doc);
 }
 
@@ -448,6 +451,9 @@ void test_mqtt_connect_publishes_current_firmware_update_state(void)
     cJSON *inProgressItem = cJSON_GetObjectItem(doc, "in_progress");
     TEST_ASSERT_NOT_NULL(inProgressItem);
     TEST_ASSERT_TRUE(cJSON_IsFalse(inProgressItem));
+    cJSON *updatePercentageItem = cJSON_GetObjectItem(doc, "update_percentage");
+    TEST_ASSERT_NOT_NULL(updatePercentageItem);
+    TEST_ASSERT_TRUE(cJSON_IsNull(updatePercentageItem));
     TEST_ASSERT_NULL(cJSON_GetObjectItem(doc, "release_url"));
     TEST_ASSERT_NULL(cJSON_GetObjectItem(doc, "title"));
 
@@ -477,8 +483,11 @@ void test_send_update_state_with_in_progress_percentage_and_clamping(void)
     TEST_ASSERT_EQUAL_STRING("v2.0.0", cJSON_GetObjectItem(doc, "latest_version")->valuestring);
     cJSON *inProgress = cJSON_GetObjectItem(doc, "in_progress");
     TEST_ASSERT_NOT_NULL(inProgress);
-    TEST_ASSERT_TRUE(cJSON_IsNumber(inProgress));
-    TEST_ASSERT_EQUAL_INT(42, inProgress->valueint);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(inProgress));
+    cJSON *updatePercentage = cJSON_GetObjectItem(doc, "update_percentage");
+    TEST_ASSERT_NOT_NULL(updatePercentage);
+    TEST_ASSERT_TRUE(cJSON_IsNumber(updatePercentage));
+    TEST_ASSERT_EQUAL_INT(42, updatePercentage->valueint);
     cJSON_Delete(doc);
 
     // Clamp > 100 to 100
@@ -490,8 +499,11 @@ void test_send_update_state_with_in_progress_percentage_and_clamping(void)
     TEST_ASSERT_NOT_NULL(doc);
     inProgress = cJSON_GetObjectItem(doc, "in_progress");
     TEST_ASSERT_NOT_NULL(inProgress);
-    TEST_ASSERT_TRUE(cJSON_IsNumber(inProgress));
-    TEST_ASSERT_EQUAL_INT(100, inProgress->valueint);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(inProgress));
+    updatePercentage = cJSON_GetObjectItem(doc, "update_percentage");
+    TEST_ASSERT_NOT_NULL(updatePercentage);
+    TEST_ASSERT_TRUE(cJSON_IsNumber(updatePercentage));
+    TEST_ASSERT_EQUAL_INT(100, updatePercentage->valueint);
     cJSON_Delete(doc);
 }
 
@@ -504,7 +516,7 @@ void test_send_update_progress_preserves_metadata_and_resets(void)
     testMqttHandler->sendUpdateProgress(0);
     testMqttHandler->sendUpdateProgress(60);
     testMqttHandler->sendUpdateProgress(100);
-    // Negative progress resets in_progress back to false (e.g. on failure)
+    // Negative progress resets in_progress to false and update_percentage to null (e.g. on failure)
     testMqttHandler->sendUpdateProgress(-1);
 
     TEST_ASSERT_EQUAL_INT(4, g_publishedMqttMessages.size());
@@ -520,8 +532,11 @@ void test_send_update_progress_preserves_metadata_and_resets(void)
         TEST_ASSERT_EQUAL_STRING("Release v2.1.0", cJSON_GetObjectItem(doc, "title")->valuestring);
         cJSON *inProgress = cJSON_GetObjectItem(doc, "in_progress");
         TEST_ASSERT_NOT_NULL(inProgress);
-        TEST_ASSERT_TRUE(cJSON_IsNumber(inProgress));
-        TEST_ASSERT_EQUAL_INT(expectedProgress[i], inProgress->valueint);
+        TEST_ASSERT_TRUE(cJSON_IsTrue(inProgress));
+        cJSON *updatePercentage = cJSON_GetObjectItem(doc, "update_percentage");
+        TEST_ASSERT_NOT_NULL(updatePercentage);
+        TEST_ASSERT_TRUE(cJSON_IsNumber(updatePercentage));
+        TEST_ASSERT_EQUAL_INT(expectedProgress[i], updatePercentage->valueint);
         cJSON_Delete(doc);
     }
 
@@ -531,6 +546,9 @@ void test_send_update_progress_preserves_metadata_and_resets(void)
     cJSON *resetInProgress = cJSON_GetObjectItem(resetDoc, "in_progress");
     TEST_ASSERT_NOT_NULL(resetInProgress);
     TEST_ASSERT_TRUE(cJSON_IsFalse(resetInProgress));
+    cJSON *resetUpdatePercentage = cJSON_GetObjectItem(resetDoc, "update_percentage");
+    TEST_ASSERT_NOT_NULL(resetUpdatePercentage);
+    TEST_ASSERT_TRUE(cJSON_IsNull(resetUpdatePercentage));
     cJSON_Delete(resetDoc);
 }
 
@@ -556,8 +574,11 @@ void test_send_update_progress_fallback_when_no_prior_state(void)
     TEST_ASSERT_EQUAL_STRING(appDesc->version, cJSON_GetObjectItem(doc, "latest_version")->valuestring);
     cJSON *inProgress = cJSON_GetObjectItem(doc, "in_progress");
     TEST_ASSERT_NOT_NULL(inProgress);
-    TEST_ASSERT_TRUE(cJSON_IsNumber(inProgress));
-    TEST_ASSERT_EQUAL_INT(25, inProgress->valueint);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(inProgress));
+    cJSON *updatePercentage = cJSON_GetObjectItem(doc, "update_percentage");
+    TEST_ASSERT_NOT_NULL(updatePercentage);
+    TEST_ASSERT_TRUE(cJSON_IsNumber(updatePercentage));
+    TEST_ASSERT_EQUAL_INT(25, updatePercentage->valueint);
     cJSON_Delete(doc);
 }
 

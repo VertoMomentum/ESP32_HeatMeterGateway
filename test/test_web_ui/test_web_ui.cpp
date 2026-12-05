@@ -361,6 +361,60 @@ void test_root_html_push_ota_renders_progress_bar_and_upload_handler(void)
     TEST_ASSERT_TRUE(html.find("xhr.onerror") != std::string::npos);
 }
 
+void test_root_html_uses_consistent_english_strings(void)
+{
+    std::string html = WebUiHelper::buildRootHtml(
+        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin", "feed1234");
+
+    // Verify expected English labels, buttons, and JavaScript status messages
+    TEST_ASSERT_TRUE(html.find("Automatically check for updates") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Automatically install updates") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Include prereleases") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Include nightlies") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Save Repo Settings") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Check for Updates") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Selected Firmware URL") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Start Manual Pull Update") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("is a factory.bin image and must not be flashed via OTA!") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("exceeds the OTA partition limit (max. 1.5 MB)!") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Repository settings saved!") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Error saving repository settings.") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Please enter a repository.") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Checking GitHub releases for") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("No matching release found with") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("New update available!") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Update to ' + releaseVer + ' now") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Firmware is already up to date") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Update check failed:") != std::string::npos);
+
+    // Ensure no legacy German UI strings remain
+    const char *forbiddenGermanStrings[] = {
+        "Automatisch",
+        "Prerelease einschließen",
+        "Nightlys einschließen",
+        "Repo speichern",
+        "Auf Updates prüfen",
+        "Ausgewählte Firmware-URL",
+        "Pull Update manuell starten",
+        "Fehler:",
+        "Fehler beim Speichern",
+        "Repository-Einstellungen gespeichert",
+        "Bitte gib ein Repository an",
+        "Prüfe GitHub Releases",
+        "Kein passendes Release",
+        "Gefunden:",
+        "Neues Update verfügbar",
+        "aktualisieren",
+        "Firmware ist bereits aktuell",
+        "Update-Prüfung"
+    };
+
+    for (const char *germanStr : forbiddenGermanStrings)
+    {
+        TEST_ASSERT_TRUE_MESSAGE(html.find(germanStr) == std::string::npos, germanStr);
+    }
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -386,5 +440,6 @@ int main(int argc, char **argv)
     RUN_TEST(test_build_reboot_html_escapes_html_and_script_injection);
     RUN_TEST(test_root_html_push_ota_uses_reboot_polling);
     RUN_TEST(test_root_html_push_ota_renders_progress_bar_and_upload_handler);
+    RUN_TEST(test_root_html_uses_consistent_english_strings);
     return UNITY_END();
 }

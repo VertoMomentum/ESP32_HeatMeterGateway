@@ -446,36 +446,36 @@ std::string WebUiHelper::buildRootHtml(const ConfigManager &config,
     
     <label class='checkbox-label'>
       <input type='checkbox' id='ghUpdateCheck' )" + (config.m_githubAutoCheck ? "checked" : "") + R"(>
-      Automatisch auf Updates prüfen
+      Automatically check for updates
     </label>
 
     <label class='checkbox-label'>
       <input type='checkbox' id='ghUpdate' )" + (config.m_githubAutoUpdate ? "checked" : "") + R"(>
-      Automatisch Updates installieren
+      Automatically install updates
     </label>
 
     <label class='checkbox-label'>
       <input type='checkbox' id='ghPre' )" + (config.m_githubIncludePrerelease ? "checked" : "") + R"(>
-      Prerelease einschließen
+      Include prereleases
     </label>
     
     <label class='checkbox-label'>
       <input type='checkbox' id='ghNightly' )" + (config.m_githubIncludeNightly ? "checked" : "") + R"(>
-      Nightlys einschließen
+      Include nightlies
     </label>
 
     <div style='display:flex; gap:10px; margin-top:15px;'>
-      <button type='button' style='margin-top:0;' onclick='saveRepoSettings()'>Repo speichern</button>
-      <button type='button' class='secondary' style='margin-top:0;' id='checkBtn' onclick='checkForUpdates()'>Auf Updates prüfen</button>
+      <button type='button' style='margin-top:0;' onclick='saveRepoSettings()'>Save Repo Settings</button>
+      <button type='button' class='secondary' style='margin-top:0;' id='checkBtn' onclick='checkForUpdates()'>Check for Updates</button>
     </div>
   </form>
 
   <div id='updateStatus' style='margin-top:15px;'></div>
 
   <form id='pullForm' action='/pull_update' method='POST' style='margin-top:20px;'>
-    <label>Ausgewählte Firmware-URL</label>
+    <label>Selected Firmware URL</label>
     <input type='text' id='firmwareUrl' name='url' placeholder='https://.../firmware.bin'>
-    <button type='submit' class='secondary' id='installBtn'>Pull Update manuell starten</button>
+    <button type='submit' class='secondary' id='installBtn'>Start Manual Pull Update</button>
   </form>
 </div>
 
@@ -486,11 +486,11 @@ function uploadFile() {
   if (!file) return;
   
   if (file.name.toLowerCase().includes('factory')) {
-    alert('Fehler: Die Datei "' + file.name + '" ist ein factory.bin Image und darf nicht per OTA geflasht werden!');
+    alert('Error: The file "' + file.name + '" is a factory.bin image and must not be flashed via OTA!');
     return;
   }
   if (file.size > 1572864) {
-    alert('Fehler: Die Datei ist mit ' + (file.size / (1024*1024)).toFixed(2) + ' MB zu gross fuer die OTA-Partition (max. 1.5 MB)!');
+    alert('Error: The file size (' + (file.size / (1024*1024)).toFixed(2) + ' MB) exceeds the OTA partition limit (max. 1.5 MB)!');
     return;
   }
   
@@ -583,9 +583,9 @@ function saveRepoSettings() {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: body
   }).then(r => {
-    if (r.ok) alert('Repository-Einstellungen gespeichert!');
-    else alert('Fehler beim Speichern');
-  }).catch(e => alert('Fehler: ' + e));
+    if (r.ok) alert('Repository settings saved!');
+    else alert('Error saving repository settings.');
+  }).catch(e => alert('Error: ' + e));
 }
 
 function checkForUpdates() {
@@ -597,11 +597,11 @@ function checkForUpdates() {
   const currentVersion = ')" + versionStr + R"(';
 
   if (!repo) {
-    alert('Bitte gib ein Repository an');
+    alert('Please enter a repository.');
     return;
   }
 
-  statusDiv.innerHTML = '<div class="info">Prüfe GitHub Releases für <b>' + repo + '</b>...</div>';
+  statusDiv.innerHTML = '<div class="info">Checking GitHub releases for <b>' + repo + '</b>...</div>';
 
   fetch('https://api.github.com/repos/' + repo + '/releases?per_page=10', {
     headers: { 'Accept': 'application/vnd.github.v3+json' }
@@ -634,7 +634,7 @@ function checkForUpdates() {
       }
 
       if (!selectedRelease || !matchedAsset) {
-        statusDiv.innerHTML = '<div style="color:orange;">Kein passendes Release mit ' + targetBin + ' gefunden.</div>';
+        statusDiv.innerHTML = '<div style="color:orange;">No matching release found with ' + targetBin + '.</div>';
         return;
       }
 
@@ -645,18 +645,18 @@ function checkForUpdates() {
 
       const isNewer = (releaseVer !== currentVersion);
       let html = '<div style="background:#e8f4fd; border:1px solid #b6d4fe; padding:12px; border-radius:6px;">';
-      html += '<strong>Gefunden: ' + (selectedRelease.name || releaseVer) + '</strong> (' + releaseVer + ')<br>';
+      html += '<strong>Found: ' + (selectedRelease.name || releaseVer) + '</strong> (' + releaseVer + ')<br>';
       if (isNewer) {
-        html += '<span style="color:green; font-weight:bold;">Neues Update verfügbar!</span> (Aktuell: ' + currentVersion + ')<br>';
-        html += '<button type="button" class="secondary" style="margin-top:10px;" onclick="document.getElementById(\'pullForm\').submit();">🚀 Jetzt auf ' + releaseVer + ' aktualisieren</button>';
+        html += '<span style="color:green; font-weight:bold;">New update available!</span> (Current: ' + currentVersion + ')<br>';
+        html += '<button type="button" class="secondary" style="margin-top:10px;" onclick="document.getElementById(\'pullForm\').submit();">🚀 Update to ' + releaseVer + ' now</button>';
       } else {
-        html += '<span style="color:#555;">Firmware ist bereits aktuell (' + currentVersion + ').</span>';
+        html += '<span style="color:#555;">Firmware is already up to date (' + currentVersion + ').</span>';
       }
       html += '</div>';
       statusDiv.innerHTML = html;
     })
     .catch(err => {
-      statusDiv.innerHTML = '<div style="color:red;">Fehler bei Update-Prüfung: ' + err.message + '</div>';
+      statusDiv.innerHTML = '<div style="color:red;">Update check failed: ' + err.message + '</div>';
     });
 }
 </script>

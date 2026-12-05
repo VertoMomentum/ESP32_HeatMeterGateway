@@ -17,6 +17,8 @@ public:
 
     static int calculateProgressPercent(int bytesRead, int totalBytes);
 
+    static int clampProgressPercent(int percent);
+
     static bool shouldLogProgressMilestone(int bytesRead, int totalBytes, int &lastReportedStep);
 
     static std::string extractBoundedString(const char *buffer, size_t maxLen);

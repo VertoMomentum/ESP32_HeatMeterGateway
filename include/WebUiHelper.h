@@ -25,7 +25,8 @@ public:
     static std::string otaStateToString(OtaState state);
     static std::string buildStatusJson(const std::string &bootId,
                                        OtaState otaState,
-                                       const std::string &otaError = "");
+                                       const std::string &otaError = "",
+                                       int otaProgress = 0);
     static std::string buildRebootPollScript();
     static std::string buildRebootHtml(const std::string &title,
                                        const std::string &heading,

@@ -1,4 +1,5 @@
 #include "WebUiHelper.h"
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -168,10 +169,13 @@ std::string WebUiHelper::otaStateToString(OtaState state)
 
 std::string WebUiHelper::buildStatusJson(const std::string &bootId,
                                          OtaState otaState,
-                                         const std::string &otaError)
+                                         const std::string &otaError,
+                                         int otaProgress)
 {
+    int clampedProgress = std::max(0, std::min(100, otaProgress));
     std::string json = "{\"bootId\":\"" + escapeJson(bootId) +
-                       "\",\"otaState\":\"" + otaStateToString(otaState) + "\"";
+                       "\",\"otaState\":\"" + otaStateToString(otaState) +
+                       "\",\"otaProgress\":" + std::to_string(clampedProgress);
     if (!otaError.empty())
     {
         json += ",\"otaError\":\"" + escapeJson(otaError) + "\"";
@@ -186,6 +190,8 @@ std::string WebUiHelper::buildRebootPollScript()
   var statusEl = document.getElementById('rebootStatus');
   var hintEl = document.getElementById('rebootHint');
   var spinnerEl = document.getElementById('rebootSpinner');
+  var progressBarEl = document.getElementById('otaProgressBar');
+  var progressTextEl = document.getElementById('otaProgressText');
   var hasDisconnected = false;
   var attempts = 0;
   var hintThreshold = isPullUpdate ? 60 : 15;
@@ -198,6 +204,22 @@ std::string WebUiHelper::buildRebootPollScript()
       if (isError) {
         statusEl.style.color = '#c0392b';
         statusEl.style.fontWeight = 'bold';
+      }
+    }
+  }
+
+  function setProgress(percent, isError) {
+    var clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    if (progressBarEl) {
+      progressBarEl.style.width = clamped + '%';
+      if (isError) {
+        progressBarEl.style.background = '#c0392b';
+      }
+    }
+    if (progressTextEl) {
+      progressTextEl.textContent = clamped + '%';
+      if (isError) {
+        progressTextEl.style.color = '#c0392b';
       }
     }
   }
@@ -236,14 +258,22 @@ std::string WebUiHelper::buildRebootPollScript()
             if (spinnerEl) {
               spinnerEl.style.display = 'none';
             }
+            if (typeof data.otaProgress === 'number') {
+              setProgress(data.otaProgress, true);
+            } else if (progressBarEl) {
+              progressBarEl.style.background = '#c0392b';
+            }
             var errMsg = 'Firmware update failed' + (data.otaError ? ': ' + data.otaError : '.');
             setStatus(errMsg, true);
             return;
           }
           if (data.otaState === 'updating') {
-            setStatus('Downloading and flashing firmware...', false);
+            var pct = (typeof data.otaProgress === 'number') ? Math.max(0, Math.min(100, Math.round(data.otaProgress))) : 0;
+            setProgress(pct, false);
+            setStatus('Downloading and flashing firmware... ' + pct + '%', false);
           } else if (data.otaState === 'rebooting') {
-            setStatus('Restarting ESP...', false);
+            setProgress(100, false);
+            setStatus(isPullUpdate ? 'Firmware flashed (100%). Restarting ESP...' : 'Restarting ESP...', false);
           }
         } catch (e) {
           if (hasDisconnected) {
@@ -284,6 +314,13 @@ std::string WebUiHelper::buildRebootHtml(const std::string &title,
                                          const std::string &bootId,
                                          bool isPullUpdate)
 {
+    std::string progressSection = isPullUpdate
+        ? "<div id='otaProgressWrap' class='progress-wrap'>"
+          "<div class='progress-track'><div id='otaProgressBar' class='progress-fill'></div></div>"
+          "<div id='otaProgressText' class='progress-label'>0%</div>"
+          "</div>"
+        : "";
+
     std::string extraInfo = isPullUpdate
         ? "<p class='info'>Check Telnet log for real-time progress. This page will automatically return to the main page once the update and reboot are complete.</p>"
         : "<p class='info'>This page will automatically return to the main page once the device is back online.</p>";
@@ -303,6 +340,10 @@ std::string WebUiHelper::buildRebootHtml(const std::string &title,
   .status-row { display: flex; align-items: center; gap: 12px; margin: 15px 0; }
   .spinner { width: 22px; height: 22px; border: 3px solid #e0e0e0; border-top: 3px solid #0066cc; border-radius: 50%; animation: spin 1s linear infinite; flex-shrink: 0; }
   @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+  .progress-wrap { margin: 14px 0; }
+  .progress-track { width: 100%; height: 18px; background: #e9ecef; border-radius: 9px; overflow: hidden; }
+  .progress-fill { height: 100%; width: 0%; background: #0066cc; border-radius: 9px; transition: width 0.3s ease; }
+  .progress-label { font-size: 13px; font-weight: bold; color: #444; margin-top: 6px; text-align: right; }
   a.btn { display: inline-block; margin-top: 15px; padding: 10px 16px; background: #0066cc; color: #fff; text-decoration: none; border-radius: 4px; font-size: 14px; }
   a.btn:hover { background: #0052a3; }
 </style>
@@ -313,6 +354,7 @@ std::string WebUiHelper::buildRebootHtml(const std::string &title,
     <div id='rebootSpinner' class='spinner'></div>
     <p id='rebootStatus' style='margin:0;'>)" + escapeHtml(message) + R"(</p>
   </div>
+  )" + progressSection + R"(
   )" + extraInfo + R"(
   <p id='rebootHint' class='info' style='display:none;'>)" + escapeHtml(hintText) + R"(</p>
   <a class='btn' href='/'>Back to Main Page</a>
@@ -352,8 +394,13 @@ std::string WebUiHelper::buildRootHtml(const ConfigManager &config,
   button.secondary { background: #28a745; }
   button.secondary:hover { background: #218838; }
   .info { font-size: 13px; color: #666; margin-top: 5px; }
+  .status-row { display: flex; align-items: center; gap: 12px; margin: 15px 0; }
   .spinner { width: 22px; height: 22px; border: 3px solid #e0e0e0; border-top: 3px solid #0066cc; border-radius: 50%; animation: spin 1s linear infinite; flex-shrink: 0; }
   @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+  .progress-wrap { margin: 14px 0; }
+  .progress-track { width: 100%; height: 18px; background: #e9ecef; border-radius: 9px; overflow: hidden; }
+  .progress-fill { height: 100%; width: 0%; background: #0066cc; border-radius: 9px; transition: width 0.2s ease; }
+  .progress-label { font-size: 13px; font-weight: bold; color: #444; margin-top: 6px; text-align: right; }
 </style>
 </head><body>
 <div class='card'>
@@ -448,27 +495,73 @@ function uploadFile() {
   }
   
   if (!confirm('Flash firmware ' + file.name + ' now?')) return;
-  
+
+  document.body.innerHTML =
+    "<div class='card'>" +
+    "<h2 id='otaHeading'>Uploading Firmware...</h2>" +
+    "<div class='status-row'>" +
+    "<div id='rebootSpinner' class='spinner'></div>" +
+    "<p id='rebootStatus' style='margin:0;'>Uploading firmware... 0%</p>" +
+    "</div>" +
+    "<div id='otaProgressWrap' class='progress-wrap'>" +
+    "<div class='progress-track'><div id='otaProgressBar' class='progress-fill'></div></div>" +
+    "<div id='otaProgressText' class='progress-label'>0%</div>" +
+    "</div>" +
+    "<p id='otaInfo' class='info'>Please do not power off or disconnect the device during the update.</p>" +
+    "<p id='rebootHint' class='info' style='display:none;'>Taking longer than expected. If the IP address changed, open the device at its new address.</p>" +
+    "<p class='info' style='margin-top:15px;'><a href='/'>Back to Main Page</a></p>" +
+    "</div>";
+
+  const showUploadError = function(msg) {
+    const spinner = document.getElementById('rebootSpinner');
+    const heading = document.getElementById('otaHeading');
+    const bar = document.getElementById('otaProgressBar');
+    const txt = document.getElementById('otaProgressText');
+    const st = document.getElementById('rebootStatus');
+    if (spinner) spinner.style.display = 'none';
+    if (heading) heading.textContent = 'Flash Failed!';
+    if (bar) bar.style.background = '#c0392b';
+    if (txt) txt.style.color = '#c0392b';
+    if (st) {
+      st.style.color = '#c0392b';
+      st.style.fontWeight = 'bold';
+      st.textContent = msg;
+    }
+  };
+
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/update', true);
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+  xhr.upload.onprogress = function(e) {
+    if (e.lengthComputable && e.total > 0) {
+      const pct = Math.max(0, Math.min(100, Math.round((e.loaded / e.total) * 100)));
+      const bar = document.getElementById('otaProgressBar');
+      const txt = document.getElementById('otaProgressText');
+      const st = document.getElementById('rebootStatus');
+      if (bar) bar.style.width = pct + '%';
+      if (txt) txt.textContent = pct + '%';
+      if (st) st.textContent = 'Uploading firmware... ' + pct + '%';
+    }
+  };
   xhr.onload = function() {
     if (xhr.status === 200) {
-      document.body.innerHTML =
-        "<div class='card'>" +
-        "<h2>Flash Successful!</h2>" +
-        "<div style='display:flex; align-items:center; gap:12px; margin:15px 0;'>" +
-        "<div id='rebootSpinner' class='spinner'></div>" +
-        "<p id='rebootStatus' style='margin:0;'>Rebooting ESP... Waiting for device to come back online.</p>" +
-        "</div>" +
-        "<p class='info'>This page will automatically return to the main page once the device is back online.</p>" +
-        "<p id='rebootHint' class='info' style='display:none;'>Taking longer than expected. If the IP address changed, open the device at its new address.</p>" +
-        "<p class='info' style='margin-top:15px;'><a href='/'>Back to Main Page</a></p>" +
-        "</div>";
+      const heading = document.getElementById('otaHeading');
+      const bar = document.getElementById('otaProgressBar');
+      const txt = document.getElementById('otaProgressText');
+      const st = document.getElementById('rebootStatus');
+      const info = document.getElementById('otaInfo');
+      if (heading) heading.textContent = 'Flash Successful!';
+      if (bar) bar.style.width = '100%';
+      if (txt) txt.textContent = '100%';
+      if (st) st.textContent = 'Rebooting ESP... Waiting for device to come back online.';
+      if (info) info.textContent = 'This page will automatically return to the main page once the device is back online.';
       startRebootPolling(")" + escapeJson(bootId) + R"(", false);
     } else {
-      alert('Flash failed: ' + xhr.responseText);
+      showUploadError('Flash failed: ' + (xhr.responseText || ('HTTP ' + xhr.status)));
     }
+  };
+  xhr.onerror = function() {
+    showUploadError('Flash failed: Connection error during upload.');
   };
   xhr.send(file);
 }

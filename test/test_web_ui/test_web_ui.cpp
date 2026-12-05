@@ -249,24 +249,28 @@ void test_ota_state_to_string(void)
 void test_build_status_json(void)
 {
     TEST_ASSERT_EQUAL_STRING(
-        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"idle\"}",
+        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"idle\",\"otaProgress\":0}",
         WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Idle).c_str());
 
     TEST_ASSERT_EQUAL_STRING(
-        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"updating\"}",
-        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Updating).c_str());
+        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"updating\",\"otaProgress\":42}",
+        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Updating, "", 42).c_str());
 
     TEST_ASSERT_EQUAL_STRING(
-        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"rebooting\"}",
-        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Rebooting).c_str());
+        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"rebooting\",\"otaProgress\":100}",
+        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Rebooting, "", 100).c_str());
 
     TEST_ASSERT_EQUAL_STRING(
-        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"failed\",\"otaError\":\"ESP_ERR_HTTP_CONNECT\"}",
-        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Failed, "ESP_ERR_HTTP_CONNECT").c_str());
+        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"failed\",\"otaProgress\":35,\"otaError\":\"ESP_ERR_HTTP_CONNECT\"}",
+        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Failed, "ESP_ERR_HTTP_CONNECT", 35).c_str());
 
     TEST_ASSERT_EQUAL_STRING(
-        "{\"bootId\":\"id\\\"1\",\"otaState\":\"failed\",\"otaError\":\"bad\\n\\u003cimg\\u003e\"}",
-        WebUiHelper::buildStatusJson("id\"1", WebUiHelper::OtaState::Failed, "bad\n<img>").c_str());
+        "{\"bootId\":\"id\\\"1\",\"otaState\":\"failed\",\"otaProgress\":0,\"otaError\":\"bad\\n\\u003cimg\\u003e\"}",
+        WebUiHelper::buildStatusJson("id\"1", WebUiHelper::OtaState::Failed, "bad\n<img>", -15).c_str());
+
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"updating\",\"otaProgress\":100}",
+        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Updating, "", 250).c_str());
 }
 
 void test_build_reboot_html_for_config_save(void)
@@ -284,6 +288,7 @@ void test_build_reboot_html_for_config_save(void)
     TEST_ASSERT_TRUE(html.find("id='rebootSpinner'") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("id='rebootStatus'") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("id='rebootHint'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id='otaProgressWrap'") == std::string::npos);
     TEST_ASSERT_TRUE(html.find("href='/'") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("/status?_=") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("window.location.replace('/')") != std::string::npos);
@@ -303,8 +308,14 @@ void test_build_reboot_html_for_pull_update(void)
     TEST_ASSERT_TRUE(html.find("<title>Updating</title>") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("<h2>Pull Update Started!</h2>") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("Check Telnet log for real-time progress.") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id='otaProgressWrap'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id='otaProgressBar'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id='otaProgressText'") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("startRebootPolling(\"deadbeef\", true);") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("data.otaState === 'failed'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("data.otaProgress") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Downloading and flashing firmware... ") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("setProgress(100, false);") != std::string::npos);
     TEST_ASSERT_TRUE(html.find("xhr.status === 404") != std::string::npos);
 }
 
@@ -335,6 +346,21 @@ void test_root_html_push_ota_uses_reboot_polling(void)
     TEST_ASSERT_TRUE(html.find("setTimeout(function() { window.location.href = '/'; }, 5000);") == std::string::npos);
 }
 
+void test_root_html_push_ota_renders_progress_bar_and_upload_handler(void)
+{
+    std::string html = WebUiHelper::buildRootHtml(
+        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin", "feed1234");
+
+    TEST_ASSERT_TRUE(html.find(".progress-track") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find(".progress-fill") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id='otaProgressBar'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id='otaProgressText'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Uploading firmware... 0%") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("xhr.upload.onprogress") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("'Uploading firmware... ' + pct + '%'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("xhr.onerror") != std::string::npos);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -359,5 +385,6 @@ int main(int argc, char **argv)
     RUN_TEST(test_build_reboot_html_for_pull_update);
     RUN_TEST(test_build_reboot_html_escapes_html_and_script_injection);
     RUN_TEST(test_root_html_push_ota_uses_reboot_polling);
+    RUN_TEST(test_root_html_push_ota_renders_progress_bar_and_upload_handler);
     return UNITY_END();
 }

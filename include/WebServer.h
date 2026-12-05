@@ -22,6 +22,7 @@ private:
     static std::atomic<bool> s_isPullUpdateRunning;
     static std::atomic<WebUiHelper::OtaState> s_otaState;
     static std::atomic<esp_err_t> s_otaErrorCode;
+    static std::atomic<int> s_otaProgress;
     static esp_err_t httpClientInitCb(esp_http_client_handle_t http_client);
     static esp_err_t rootGetHandler(httpd_req_t *req);
     static esp_err_t statusGetHandler(httpd_req_t *req);

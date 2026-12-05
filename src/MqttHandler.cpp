@@ -47,6 +47,20 @@ void triggerMqttPublish()
     }
 }
 
+MqttHandler::MqttHandler()
+{
+    m_updateStateMutex = xSemaphoreCreateMutex();
+}
+
+MqttHandler::~MqttHandler()
+{
+    if (m_updateStateMutex != nullptr)
+    {
+        vSemaphoreDelete(m_updateStateMutex);
+        m_updateStateMutex = nullptr;
+    }
+}
+
 void MqttHandler::mqttEventHandler(void *handlerArgs, esp_event_base_t base, int32_t eventId, void *eventData)
 {
     MqttHandler *self = static_cast<MqttHandler *>(handlerArgs);
@@ -394,17 +408,46 @@ bool MqttHandler::isConnected() const
     return m_isConnectedState;
 }
 
-void MqttHandler::sendUpdateState(const std::string &latestVersion, const std::string &releaseUrl, const std::string &title)
+void MqttHandler::sendUpdateState(const std::string &latestVersion,
+                                  const std::string &releaseUrl,
+                                  const std::string &title,
+                                  int inProgressPercent)
 {
-    if (m_clientHandle == nullptr || !m_isConnectedState) return;
+    if (m_updateStateMutex != nullptr && xSemaphoreTake(m_updateStateMutex, pdMS_TO_TICKS(200)) == pdTRUE)
+    {
+        m_lastLatestVersion = latestVersion;
+        m_lastReleaseUrl = releaseUrl;
+        m_lastReleaseTitle = title;
+        xSemaphoreGive(m_updateStateMutex);
+    }
+
+    if (m_clientHandle == nullptr || !m_isConnectedState)
+    {
+        return;
+    }
 
     const esp_app_desc_t *appDesc = esp_app_get_description();
 
     cJSON *doc = cJSON_CreateObject();
     cJSON_AddStringToObject(doc, "installed_version", appDesc->version);
     cJSON_AddStringToObject(doc, "latest_version", latestVersion.c_str());
-    if (!releaseUrl.empty()) cJSON_AddStringToObject(doc, "release_url", releaseUrl.c_str());
-    if (!title.empty()) cJSON_AddStringToObject(doc, "title", title.c_str());
+    if (!releaseUrl.empty())
+    {
+        cJSON_AddStringToObject(doc, "release_url", releaseUrl.c_str());
+    }
+    if (!title.empty())
+    {
+        cJSON_AddStringToObject(doc, "title", title.c_str());
+    }
+    if (inProgressPercent >= 0)
+    {
+        int clampedProgress = std::max(0, std::min(100, inProgressPercent));
+        cJSON_AddNumberToObject(doc, "in_progress", clampedProgress);
+    }
+    else
+    {
+        cJSON_AddFalseToObject(doc, "in_progress");
+    }
 
     char *payload = cJSON_PrintUnformatted(doc);
     if (payload != nullptr)
@@ -413,4 +456,27 @@ void MqttHandler::sendUpdateState(const std::string &latestVersion, const std::s
         cJSON_free(payload);
     }
     cJSON_Delete(doc);
+}
+
+void MqttHandler::sendUpdateProgress(int progressPercent)
+{
+    std::string latestVersion;
+    std::string releaseUrl;
+    std::string title;
+
+    if (m_updateStateMutex != nullptr && xSemaphoreTake(m_updateStateMutex, pdMS_TO_TICKS(200)) == pdTRUE)
+    {
+        latestVersion = m_lastLatestVersion;
+        releaseUrl = m_lastReleaseUrl;
+        title = m_lastReleaseTitle;
+        xSemaphoreGive(m_updateStateMutex);
+    }
+
+    if (latestVersion.empty())
+    {
+        const esp_app_desc_t *appDesc = esp_app_get_description();
+        latestVersion = appDesc->version;
+    }
+
+    sendUpdateState(latestVersion, releaseUrl, title, progressPercent);
 }

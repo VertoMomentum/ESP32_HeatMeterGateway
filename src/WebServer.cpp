@@ -38,6 +38,7 @@ std::atomic<bool> WebServer::s_isUpdateCheckRunning(false);
 std::atomic<bool> WebServer::s_isPullUpdateRunning(false);
 std::atomic<WebUiHelper::OtaState> WebServer::s_otaState(WebUiHelper::OtaState::Idle);
 std::atomic<esp_err_t> WebServer::s_otaErrorCode(ESP_OK);
+std::atomic<int> WebServer::s_otaProgress(0);
 
 void WebServer::restartTask(void *pvParameters)
 {
@@ -76,6 +77,10 @@ void WebServer::pullUpdateTask(void *pvParameters)
     // Copy pendingPullUrl into local storage before starting HTTP client operations
     std::string url = pendingPullUrl;
     uint32_t freeHeap = esp_get_free_heap_size();
+    extern MqttHandler mqttHandler;
+
+    s_otaProgress.store(0);
+    mqttHandler.sendUpdateProgress(0);
 
     ESP_LOGI(TAG, "Starting Pull-OTA (free heap: %lu bytes) for: %s",
              static_cast<unsigned long>(freeHeap), url.c_str());
@@ -98,6 +103,8 @@ void WebServer::pullUpdateTask(void *pvParameters)
     {
         s_otaErrorCode.store(err);
         s_otaState.store(WebUiHelper::OtaState::Failed);
+        extern MqttHandler mqttHandler;
+        mqttHandler.sendUpdateProgress(-1);
         const char *errName = esp_err_to_name(err);
         ESP_LOGE(TAG, "HTTPS OTA failed at stage '%s': %s (0x%x)", stage, errName, err);
         telnetServer.telnetPrint(PullOtaHelper::formatStageErrorMessage(stage, errName));
@@ -126,6 +133,10 @@ void WebServer::pullUpdateTask(void *pvParameters)
     }
 
     std::string targetVersion = PullOtaHelper::extractBoundedString(newAppInfo.version, sizeof(newAppInfo.version));
+    if (s_latestFoundVersion.empty() && !targetVersion.empty())
+    {
+        mqttHandler.sendUpdateState(targetVersion, "", "", 0);
+    }
     ESP_LOGI(TAG, "Pull-OTA target firmware version: %s (size: %d bytes)",
              targetVersion.c_str(), totalImageSize);
     telnetServer.telnetPrint(PullOtaHelper::formatImageInfoMessage(targetVersion, totalImageSize));
@@ -140,11 +151,20 @@ void WebServer::pullUpdateTask(void *pvParameters)
         }
 
         int bytesRead = esp_https_ota_get_image_len_read(otaHandle);
+        int progressPercent = PullOtaHelper::calculateProgressPercent(bytesRead, totalImageSize);
+        if (progressPercent >= 0)
+        {
+            s_otaProgress.store(PullOtaHelper::clampProgressPercent(progressPercent));
+        }
         if (PullOtaHelper::shouldLogProgressMilestone(bytesRead, totalImageSize, lastReportedStep))
         {
             std::string progressMsg = PullOtaHelper::formatProgressMessage(bytesRead, totalImageSize);
             ESP_LOGI(TAG, "Pull-OTA progress: %d/%d bytes", bytesRead, totalImageSize);
             telnetServer.telnetPrint(progressMsg);
+            if (progressPercent >= 0)
+            {
+                mqttHandler.sendUpdateProgress(PullOtaHelper::clampProgressPercent(progressPercent));
+            }
         }
 
         // Yield between chunks so higher-priority httpd and telnet tasks stay responsive
@@ -161,11 +181,20 @@ void WebServer::pullUpdateTask(void *pvParameters)
     }
 
     int finalBytesRead = esp_https_ota_get_image_len_read(otaHandle);
+    int finalProgressPercent = PullOtaHelper::calculateProgressPercent(finalBytesRead, totalImageSize);
+    if (finalProgressPercent >= 0)
+    {
+        s_otaProgress.store(PullOtaHelper::clampProgressPercent(finalProgressPercent));
+    }
     if (PullOtaHelper::shouldLogProgressMilestone(finalBytesRead, totalImageSize, lastReportedStep))
     {
         std::string progressMsg = PullOtaHelper::formatProgressMessage(finalBytesRead, totalImageSize);
         ESP_LOGI(TAG, "Pull-OTA progress: %d/%d bytes", finalBytesRead, totalImageSize);
         telnetServer.telnetPrint(progressMsg);
+        if (finalProgressPercent >= 0)
+        {
+            mqttHandler.sendUpdateProgress(PullOtaHelper::clampProgressPercent(finalProgressPercent));
+        }
     }
 
     if (!esp_https_ota_is_complete_data_received(otaHandle))
@@ -180,6 +209,11 @@ void WebServer::pullUpdateTask(void *pvParameters)
     ret = esp_https_ota_finish(otaHandle);
     if (ret == ESP_OK)
     {
+        s_otaProgress.store(100);
+        if (totalImageSize <= 0 || lastReportedStep < 100)
+        {
+            mqttHandler.sendUpdateProgress(100);
+        }
         s_otaState.store(WebUiHelper::OtaState::Rebooting);
         ESP_LOGI(TAG, "OTA update successful. Rebooting in 3 seconds...");
         telnetServer.telnetPrint("[OTA] Update successful. Rebooting in 3 seconds...\r\n");
@@ -218,6 +252,7 @@ esp_err_t WebServer::rootGetHandler(httpd_req_t *req)
 esp_err_t WebServer::statusGetHandler(httpd_req_t *req)
 {
     WebUiHelper::OtaState currentState = s_otaState.load();
+    int currentProgress = s_otaProgress.load();
     std::string errorStr = "";
     if (currentState == WebUiHelper::OtaState::Failed)
     {
@@ -225,7 +260,7 @@ esp_err_t WebServer::statusGetHandler(httpd_req_t *req)
         errorStr = (errCode != ESP_OK) ? esp_err_to_name(errCode) : "Update failed";
     }
 
-    std::string json = WebUiHelper::buildStatusJson(s_bootId, currentState, errorStr);
+    std::string json = WebUiHelper::buildStatusJson(s_bootId, currentState, errorStr, currentProgress);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
     httpd_resp_send(req, json.c_str(), json.length());
@@ -345,16 +380,27 @@ esp_err_t WebServer::updatePostHandler(httpd_req_t *req)
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
+    s_otaErrorCode.store(ESP_OK);
+    s_otaProgress.store(0);
+    s_otaState.store(WebUiHelper::OtaState::Updating);
+
     err = esp_ota_write(otaHandle, headerBuf, headerReceived);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "esp_ota_write failed for header: %s", esp_err_to_name(err));
+        s_otaErrorCode.store(err);
+        s_otaState.store(WebUiHelper::OtaState::Failed);
         esp_ota_abort(otaHandle);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
+    const int totalBytes = req->content_len;
+    int bytesWritten = static_cast<int>(headerReceived);
+    s_otaProgress.store(PullOtaHelper::clampProgressPercent(
+        PullOtaHelper::calculateProgressPercent(bytesWritten, totalBytes)));
+
     char buf[1024];
-    int remaining = req->content_len - headerReceived;
+    int remaining = totalBytes - bytesWritten;
     while (remaining > 0)
     {
         int bytes = httpd_req_recv(req, buf, std::min(static_cast<int>(sizeof(buf)), remaining));
@@ -365,6 +411,8 @@ esp_err_t WebServer::updatePostHandler(httpd_req_t *req)
                 continue;
             }
             ESP_LOGE(TAG, "Connection lost during OTA upload");
+            s_otaErrorCode.store(ESP_FAIL);
+            s_otaState.store(WebUiHelper::OtaState::Failed);
             esp_ota_abort(otaHandle);
             httpd_resp_send_500(req);
             return ESP_FAIL;
@@ -373,16 +421,23 @@ esp_err_t WebServer::updatePostHandler(httpd_req_t *req)
         if (err != ESP_OK)
         {
             ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
+            s_otaErrorCode.store(err);
+            s_otaState.store(WebUiHelper::OtaState::Failed);
             esp_ota_abort(otaHandle);
             httpd_resp_send_500(req);
             return ESP_FAIL;
         }
         remaining -= bytes;
+        bytesWritten += bytes;
+        s_otaProgress.store(PullOtaHelper::clampProgressPercent(
+            PullOtaHelper::calculateProgressPercent(bytesWritten, totalBytes)));
     }
     err = esp_ota_end(otaHandle);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "esp_ota_end failed: %s", esp_err_to_name(err));
+        s_otaErrorCode.store(err);
+        s_otaState.store(WebUiHelper::OtaState::Failed);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
@@ -390,11 +445,14 @@ esp_err_t WebServer::updatePostHandler(httpd_req_t *req)
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(err));
+        s_otaErrorCode.store(err);
+        s_otaState.store(WebUiHelper::OtaState::Failed);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
     ESP_LOGI(TAG, "OTA flash completed successfully. Rebooting...");
     telnetServer.telnetPrint("[OTA] Push upload successful. Rebooting...\r\n");
+    s_otaProgress.store(100);
     s_otaState.store(WebUiHelper::OtaState::Rebooting);
     httpd_resp_sendstr(req, "OK");
     xTaskCreate(&WebServer::restartTask, "restartTask", 4096, nullptr, 5, nullptr);
@@ -445,6 +503,7 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
         ESP_LOGI(TAG, "Pull-OTA requested for URL: %s", pendingPullUrl.c_str());
 
         s_otaErrorCode.store(ESP_OK);
+        s_otaProgress.store(0);
         s_otaState.store(WebUiHelper::OtaState::Updating);
 
         std::string response = WebUiHelper::buildRebootHtml(
@@ -468,6 +527,8 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
             s_otaErrorCode.store(ESP_ERR_NO_MEM);
             s_otaState.store(WebUiHelper::OtaState::Failed);
             s_isPullUpdateRunning.store(false);
+            extern MqttHandler mqttHandler;
+            mqttHandler.sendUpdateProgress(-1);
             ESP_LOGE(TAG, "Failed to create pullUpdateTask");
             telnetServer.telnetPrint("[OTA] Failed to start pull update task\r\n");
         }
@@ -486,6 +547,7 @@ void WebServer::setup()
     }
     s_otaState.store(WebUiHelper::OtaState::Idle);
     s_otaErrorCode.store(ESP_OK);
+    s_otaProgress.store(0);
     s_isPullUpdateRunning.store(false);
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -592,6 +654,7 @@ void WebServer::installLatestUpdate()
 
     pendingPullUrl = s_latestDownloadUrl;
     s_otaErrorCode.store(ESP_OK);
+    s_otaProgress.store(0);
     s_otaState.store(WebUiHelper::OtaState::Updating);
     if (xTaskCreate(&WebServer::pullUpdateTask,
                     "pullUpdateTask",
@@ -603,6 +666,8 @@ void WebServer::installLatestUpdate()
         s_otaErrorCode.store(ESP_ERR_NO_MEM);
         s_otaState.store(WebUiHelper::OtaState::Failed);
         s_isPullUpdateRunning.store(false);
+        extern MqttHandler mqttHandler;
+        mqttHandler.sendUpdateProgress(-1);
         ESP_LOGE(TAG, "Failed to create pullUpdateTask");
         telnetServer.telnetPrint("[OTA] Failed to start pull update task\r\n");
     }

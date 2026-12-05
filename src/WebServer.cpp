@@ -10,6 +10,7 @@
 #include "PullOtaHelper.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_random.h"
 #include "esp_ota_ops.h"
 #include "esp_http_client.h"
 #include "esp_app_desc.h"
@@ -32,8 +33,11 @@ std::string WebServer::s_latestFoundVersion = "";
 std::string WebServer::s_latestDownloadUrl = "";
 std::string WebServer::s_latestReleaseUrl = "";
 std::string WebServer::s_latestReleaseTitle = "";
+std::string WebServer::s_bootId = "";
 std::atomic<bool> WebServer::s_isUpdateCheckRunning(false);
 std::atomic<bool> WebServer::s_isPullUpdateRunning(false);
+std::atomic<WebUiHelper::OtaState> WebServer::s_otaState(WebUiHelper::OtaState::Idle);
+std::atomic<esp_err_t> WebServer::s_otaErrorCode(ESP_OK);
 
 void WebServer::restartTask(void *pvParameters)
 {
@@ -92,6 +96,8 @@ void WebServer::pullUpdateTask(void *pvParameters)
 
     auto logStageError = [](const char *stage, esp_err_t err)
     {
+        s_otaErrorCode.store(err);
+        s_otaState.store(WebUiHelper::OtaState::Failed);
         const char *errName = esp_err_to_name(err);
         ESP_LOGE(TAG, "HTTPS OTA failed at stage '%s': %s (0x%x)", stage, errName, err);
         telnetServer.telnetPrint(PullOtaHelper::formatStageErrorMessage(stage, errName));
@@ -174,6 +180,7 @@ void WebServer::pullUpdateTask(void *pvParameters)
     ret = esp_https_ota_finish(otaHandle);
     if (ret == ESP_OK)
     {
+        s_otaState.store(WebUiHelper::OtaState::Rebooting);
         ESP_LOGI(TAG, "OTA update successful. Rebooting in 3 seconds...");
         telnetServer.telnetPrint("[OTA] Update successful. Rebooting in 3 seconds...\r\n");
         if (xTaskCreate(&WebServer::restartTask, "restartTask", 4096, nullptr, 5, nullptr) != pdPASS)
@@ -200,10 +207,28 @@ esp_err_t WebServer::rootGetHandler(httpd_req_t *req)
     std::string versionStr = std::string(appDesc->version);
     std::string buildInfo = std::string(appDesc->date) + " " + std::string(appDesc->time);
 
-    std::string html = WebUiHelper::buildRootHtml(configManager, versionStr, buildInfo, runningSlot, TARGET_BIN_NAME);
+    std::string html = WebUiHelper::buildRootHtml(
+        configManager, versionStr, buildInfo, runningSlot, TARGET_BIN_NAME, s_bootId);
 
     httpd_resp_set_type(req, "text/html");
     httpd_resp_send(req, html.c_str(), html.length());
+    return ESP_OK;
+}
+
+esp_err_t WebServer::statusGetHandler(httpd_req_t *req)
+{
+    WebUiHelper::OtaState currentState = s_otaState.load();
+    std::string errorStr = "";
+    if (currentState == WebUiHelper::OtaState::Failed)
+    {
+        esp_err_t errCode = s_otaErrorCode.load();
+        errorStr = (errCode != ESP_OK) ? esp_err_to_name(errCode) : "Update failed";
+    }
+
+    std::string json = WebUiHelper::buildStatusJson(s_bootId, currentState, errorStr);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
+    httpd_resp_send(req, json.c_str(), json.length());
     return ESP_OK;
 }
 
@@ -240,8 +265,13 @@ esp_err_t WebServer::savePostHandler(httpd_req_t *req)
     telnetServer.telnetPrint("[Web] Configuration saved via web interface\r\n");
     ESP_LOGI(TAG, "Configuration updated via web interface. Scheduling reboot...");
 
-    std::string response = "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Saved</title></head><body>"
-                           "<h2>Configuration Saved!</h2><p>Restarting ESP in 3 seconds...</p></body></html>";
+    s_otaState.store(WebUiHelper::OtaState::Rebooting);
+    std::string response = WebUiHelper::buildRebootHtml(
+        "Saved",
+        "Configuration Saved!",
+        "Restarting ESP... Waiting for device to come back online.",
+        s_bootId,
+        false);
 
     httpd_resp_set_type(req, "text/html");
     httpd_resp_send(req, response.c_str(), response.length());
@@ -365,6 +395,7 @@ esp_err_t WebServer::updatePostHandler(httpd_req_t *req)
     }
     ESP_LOGI(TAG, "OTA flash completed successfully. Rebooting...");
     telnetServer.telnetPrint("[OTA] Push upload successful. Rebooting...\r\n");
+    s_otaState.store(WebUiHelper::OtaState::Rebooting);
     httpd_resp_sendstr(req, "OK");
     xTaskCreate(&WebServer::restartTask, "restartTask", 4096, nullptr, 5, nullptr);
     return ESP_OK;
@@ -413,9 +444,15 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
         pendingPullUrl = params["url"];
         ESP_LOGI(TAG, "Pull-OTA requested for URL: %s", pendingPullUrl.c_str());
 
-        std::string response = "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Updating</title></head><body>"
-                               "<h2>Pull Update Started!</h2><p>Downloading and flashing firmware in the background...</p>"
-                               "<p>Check Telnet log for real-time progress. ESP will reboot on success.</p></body></html>";
+        s_otaErrorCode.store(ESP_OK);
+        s_otaState.store(WebUiHelper::OtaState::Updating);
+
+        std::string response = WebUiHelper::buildRebootHtml(
+            "Updating",
+            "Pull Update Started!",
+            "Downloading and flashing firmware in the background...",
+            s_bootId,
+            true);
 
         httpd_resp_set_type(req, "text/html");
         httpd_resp_set_hdr(req, "Connection", "close");
@@ -428,6 +465,8 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
                         PullOtaHelper::kTaskPriority,
                         nullptr) != pdPASS)
         {
+            s_otaErrorCode.store(ESP_ERR_NO_MEM);
+            s_otaState.store(WebUiHelper::OtaState::Failed);
             s_isPullUpdateRunning.store(false);
             ESP_LOGE(TAG, "Failed to create pullUpdateTask");
             telnetServer.telnetPrint("[OTA] Failed to start pull update task\r\n");
@@ -441,6 +480,12 @@ esp_err_t WebServer::pullUpdatePostHandler(httpd_req_t *req)
 
 void WebServer::setup()
 {
+    if (s_bootId.empty())
+    {
+        s_bootId = WebUiHelper::formatBootId(esp_random());
+    }
+    s_otaState.store(WebUiHelper::OtaState::Idle);
+    s_otaErrorCode.store(ESP_OK);
     s_isPullUpdateRunning.store(false);
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -456,6 +501,13 @@ void WebServer::setup()
             .handler = &WebServer::rootGetHandler,
             .user_ctx = nullptr};
         httpd_register_uri_handler(m_serverHandle, &rootUri);
+
+        httpd_uri_t statusUri = {
+            .uri = "/status",
+            .method = HTTP_GET,
+            .handler = &WebServer::statusGetHandler,
+            .user_ctx = nullptr};
+        httpd_register_uri_handler(m_serverHandle, &statusUri);
 
         httpd_uri_t saveUri = {
             .uri = "/save",
@@ -539,6 +591,8 @@ void WebServer::installLatestUpdate()
     }
 
     pendingPullUrl = s_latestDownloadUrl;
+    s_otaErrorCode.store(ESP_OK);
+    s_otaState.store(WebUiHelper::OtaState::Updating);
     if (xTaskCreate(&WebServer::pullUpdateTask,
                     "pullUpdateTask",
                     8192,
@@ -546,6 +600,8 @@ void WebServer::installLatestUpdate()
                     PullOtaHelper::kTaskPriority,
                     nullptr) != pdPASS)
     {
+        s_otaErrorCode.store(ESP_ERR_NO_MEM);
+        s_otaState.store(WebUiHelper::OtaState::Failed);
         s_isPullUpdateRunning.store(false);
         ESP_LOGE(TAG, "Failed to create pullUpdateTask");
         telnetServer.telnetPrint("[OTA] Failed to start pull update task\r\n");

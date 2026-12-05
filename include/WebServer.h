@@ -2,8 +2,10 @@
 
 #include <atomic>
 #include <string>
+#include "esp_err.h"
 #include "esp_http_server.h"
 #include "esp_http_client.h"
+#include "WebUiHelper.h"
 
 class WebServer
 {
@@ -15,10 +17,14 @@ private:
     static std::string s_latestDownloadUrl;
     static std::string s_latestReleaseUrl;
     static std::string s_latestReleaseTitle;
+    static std::string s_bootId;
     static std::atomic<bool> s_isUpdateCheckRunning;
     static std::atomic<bool> s_isPullUpdateRunning;
+    static std::atomic<WebUiHelper::OtaState> s_otaState;
+    static std::atomic<esp_err_t> s_otaErrorCode;
     static esp_err_t httpClientInitCb(esp_http_client_handle_t http_client);
     static esp_err_t rootGetHandler(httpd_req_t *req);
+    static esp_err_t statusGetHandler(httpd_req_t *req);
     static esp_err_t savePostHandler(httpd_req_t *req);
     static esp_err_t updatePostHandler(httpd_req_t *req);
     static esp_err_t pullUpdatePostHandler(httpd_req_t *req);

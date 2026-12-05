@@ -218,6 +218,123 @@ void test_apply_config_missing_password_keys_preserves_existing(void)
     TEST_ASSERT_FALSE(testConfig->m_dummyMode);
 }
 
+void test_escape_json_special_characters(void)
+{
+    TEST_ASSERT_EQUAL_STRING("", WebUiHelper::escapeJson("").c_str());
+    TEST_ASSERT_EQUAL_STRING("Simple123", WebUiHelper::escapeJson("Simple123").c_str());
+    TEST_ASSERT_EQUAL_STRING("a\\\"b\\\\c", WebUiHelper::escapeJson("a\"b\\c").c_str());
+    TEST_ASSERT_EQUAL_STRING("\\b\\f\\n\\r\\t", WebUiHelper::escapeJson("\b\f\n\r\t").c_str());
+    TEST_ASSERT_EQUAL_STRING("\\u003c/script\\u003e", WebUiHelper::escapeJson("</script>").c_str());
+
+    std::string ctrlStr(1, '\x01');
+    TEST_ASSERT_EQUAL_STRING("\\u0001", WebUiHelper::escapeJson(ctrlStr).c_str());
+}
+
+void test_format_boot_id(void)
+{
+    TEST_ASSERT_EQUAL_STRING("00000000", WebUiHelper::formatBootId(0x00000000u).c_str());
+    TEST_ASSERT_EQUAL_STRING("0000abcd", WebUiHelper::formatBootId(0x0000abcdu).c_str());
+    TEST_ASSERT_EQUAL_STRING("deadbeef", WebUiHelper::formatBootId(0xdeadbeefu).c_str());
+}
+
+void test_ota_state_to_string(void)
+{
+    TEST_ASSERT_EQUAL_STRING("idle", WebUiHelper::otaStateToString(WebUiHelper::OtaState::Idle).c_str());
+    TEST_ASSERT_EQUAL_STRING("updating", WebUiHelper::otaStateToString(WebUiHelper::OtaState::Updating).c_str());
+    TEST_ASSERT_EQUAL_STRING("rebooting", WebUiHelper::otaStateToString(WebUiHelper::OtaState::Rebooting).c_str());
+    TEST_ASSERT_EQUAL_STRING("failed", WebUiHelper::otaStateToString(WebUiHelper::OtaState::Failed).c_str());
+    TEST_ASSERT_EQUAL_STRING("unknown", WebUiHelper::otaStateToString(static_cast<WebUiHelper::OtaState>(99)).c_str());
+}
+
+void test_build_status_json(void)
+{
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"idle\"}",
+        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Idle).c_str());
+
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"updating\"}",
+        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Updating).c_str());
+
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"rebooting\"}",
+        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Rebooting).c_str());
+
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"bootId\":\"1a2b3c4d\",\"otaState\":\"failed\",\"otaError\":\"ESP_ERR_HTTP_CONNECT\"}",
+        WebUiHelper::buildStatusJson("1a2b3c4d", WebUiHelper::OtaState::Failed, "ESP_ERR_HTTP_CONNECT").c_str());
+
+    TEST_ASSERT_EQUAL_STRING(
+        "{\"bootId\":\"id\\\"1\",\"otaState\":\"failed\",\"otaError\":\"bad\\n\\u003cimg\\u003e\"}",
+        WebUiHelper::buildStatusJson("id\"1", WebUiHelper::OtaState::Failed, "bad\n<img>").c_str());
+}
+
+void test_build_reboot_html_for_config_save(void)
+{
+    std::string html = WebUiHelper::buildRebootHtml(
+        "Saved",
+        "Configuration Saved!",
+        "Restarting ESP... Waiting for device to come back online.",
+        "a1b2c3d4",
+        false);
+
+    TEST_ASSERT_TRUE(html.find("<title>Saved</title>") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("<h2>Configuration Saved!</h2>") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Restarting ESP... Waiting for device to come back online.") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id='rebootSpinner'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id='rebootStatus'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("id='rebootHint'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("href='/'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("/status?_=") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("window.location.replace('/')") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("startRebootPolling(\"a1b2c3d4\", false);") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("If you changed Wi-Fi settings") != std::string::npos);
+}
+
+void test_build_reboot_html_for_pull_update(void)
+{
+    std::string html = WebUiHelper::buildRebootHtml(
+        "Updating",
+        "Pull Update Started!",
+        "Downloading and flashing firmware in the background...",
+        "deadbeef",
+        true);
+
+    TEST_ASSERT_TRUE(html.find("<title>Updating</title>") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("<h2>Pull Update Started!</h2>") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Check Telnet log for real-time progress.") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("startRebootPolling(\"deadbeef\", true);") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("data.otaState === 'failed'") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("xhr.status === 404") != std::string::npos);
+}
+
+void test_build_reboot_html_escapes_html_and_script_injection(void)
+{
+    std::string html = WebUiHelper::buildRebootHtml(
+        "<title>Bad</title>",
+        "<b>Heading</b>",
+        "Msg & 'quote'",
+        "\"</script><script>evil()",
+        false);
+
+    TEST_ASSERT_TRUE(html.find("&lt;title&gt;Bad&lt;/title&gt;") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("&lt;b&gt;Heading&lt;/b&gt;") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("Msg &amp; &#39;quote&#39;") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("</script><script>evil()") == std::string::npos);
+    TEST_ASSERT_TRUE(html.find("\\\"\\u003c/script\\u003e\\u003cscript\\u003eevil()") != std::string::npos);
+}
+
+void test_root_html_push_ota_uses_reboot_polling(void)
+{
+    std::string html = WebUiHelper::buildRootHtml(
+        *testConfig, "v1.5.0", "2026-01-01 12:00:00", "ota_0", "firmware-esp32-c3.bin", "feed1234");
+
+    TEST_ASSERT_TRUE(html.find("function startRebootPolling(initialBootId, isPullUpdate)") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("startRebootPolling(\"feed1234\", false);") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("window.location.replace('/')") != std::string::npos);
+    TEST_ASSERT_TRUE(html.find("setTimeout(function() { window.location.href = '/'; }, 5000);") == std::string::npos);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -234,5 +351,13 @@ int main(int argc, char **argv)
     RUN_TEST(test_apply_config_updates_passwords_when_non_empty);
     RUN_TEST(test_apply_config_clears_mqtt_password_when_mqtt_user_empty);
     RUN_TEST(test_apply_config_missing_password_keys_preserves_existing);
+    RUN_TEST(test_escape_json_special_characters);
+    RUN_TEST(test_format_boot_id);
+    RUN_TEST(test_ota_state_to_string);
+    RUN_TEST(test_build_status_json);
+    RUN_TEST(test_build_reboot_html_for_config_save);
+    RUN_TEST(test_build_reboot_html_for_pull_update);
+    RUN_TEST(test_build_reboot_html_escapes_html_and_script_injection);
+    RUN_TEST(test_root_html_push_ota_uses_reboot_polling);
     return UNITY_END();
 }

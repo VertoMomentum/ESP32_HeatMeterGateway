@@ -37,6 +37,60 @@ std::string WebUiHelper::escapeHtml(const std::string &input)
     return escaped;
 }
 
+std::string WebUiHelper::escapeJson(const std::string &input)
+{
+    std::string escaped;
+    escaped.reserve(input.length());
+
+    for (unsigned char c : input)
+    {
+        switch (c)
+        {
+            case '"':
+                escaped += "\\\"";
+                break;
+            case '\\':
+                escaped += "\\\\";
+                break;
+            case '\b':
+                escaped += "\\b";
+                break;
+            case '\f':
+                escaped += "\\f";
+                break;
+            case '\n':
+                escaped += "\\n";
+                break;
+            case '\r':
+                escaped += "\\r";
+                break;
+            case '\t':
+                escaped += "\\t";
+                break;
+            case '<':
+                escaped += "\\u003c";
+                break;
+            case '>':
+                escaped += "\\u003e";
+                break;
+            default:
+                if (c < 0x20)
+                {
+                    char hexBuf[7];
+                    std::snprintf(hexBuf, sizeof(hexBuf), "\\u%04x", static_cast<unsigned int>(c));
+                    escaped += hexBuf;
+                }
+                else
+                {
+                    escaped += static_cast<char>(c);
+                }
+                break;
+        }
+    }
+
+    return escaped;
+}
+
 std::string WebUiHelper::urlDecode(const std::string &src)
 {
     std::string result;
@@ -88,11 +142,196 @@ std::string WebUiHelper::getPasswordPlaceholder(const std::string &password)
     return password.empty() ? "Not set" : "Saved (leave empty to keep)";
 }
 
+std::string WebUiHelper::formatBootId(uint32_t randomValue)
+{
+    char bootIdBuf[9];
+    std::snprintf(bootIdBuf, sizeof(bootIdBuf), "%08lx", static_cast<unsigned long>(randomValue));
+    return std::string(bootIdBuf);
+}
+
+std::string WebUiHelper::otaStateToString(OtaState state)
+{
+    switch (state)
+    {
+        case OtaState::Idle:
+            return "idle";
+        case OtaState::Updating:
+            return "updating";
+        case OtaState::Rebooting:
+            return "rebooting";
+        case OtaState::Failed:
+            return "failed";
+        default:
+            return "unknown";
+    }
+}
+
+std::string WebUiHelper::buildStatusJson(const std::string &bootId,
+                                         OtaState otaState,
+                                         const std::string &otaError)
+{
+    std::string json = "{\"bootId\":\"" + escapeJson(bootId) +
+                       "\",\"otaState\":\"" + otaStateToString(otaState) + "\"";
+    if (!otaError.empty())
+    {
+        json += ",\"otaError\":\"" + escapeJson(otaError) + "\"";
+    }
+    json += "}";
+    return json;
+}
+
+std::string WebUiHelper::buildRebootPollScript()
+{
+    return R"(function startRebootPolling(initialBootId, isPullUpdate) {
+  var statusEl = document.getElementById('rebootStatus');
+  var hintEl = document.getElementById('rebootHint');
+  var spinnerEl = document.getElementById('rebootSpinner');
+  var hasDisconnected = false;
+  var attempts = 0;
+  var hintThreshold = isPullUpdate ? 60 : 15;
+  var pollIntervalMs = 2000;
+  var requestTimeoutMs = 2500;
+
+  function setStatus(text, isError) {
+    if (statusEl) {
+      statusEl.textContent = text;
+      if (isError) {
+        statusEl.style.color = '#c0392b';
+        statusEl.style.fontWeight = 'bold';
+      }
+    }
+  }
+
+  function redirectHome() {
+    setStatus('Device is back online! Redirecting to main page...', false);
+    window.location.replace('/');
+  }
+
+  function scheduleNext() {
+    attempts++;
+    if (hintEl && attempts >= hintThreshold) {
+      hintEl.style.display = 'block';
+    }
+    setTimeout(pollStatus, pollIntervalMs);
+  }
+
+  function pollStatus() {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', '/status?_=' + Date.now(), true);
+    xhr.timeout = requestTimeoutMs;
+
+    xhr.onload = function() {
+      if (xhr.status === 200) {
+        try {
+          var data = JSON.parse(xhr.responseText);
+          if (initialBootId && data.bootId && data.bootId !== initialBootId) {
+            redirectHome();
+            return;
+          }
+          if (!initialBootId && hasDisconnected) {
+            redirectHome();
+            return;
+          }
+          if (data.otaState === 'failed') {
+            if (spinnerEl) {
+              spinnerEl.style.display = 'none';
+            }
+            var errMsg = 'Firmware update failed' + (data.otaError ? ': ' + data.otaError : '.');
+            setStatus(errMsg, true);
+            return;
+          }
+          if (data.otaState === 'updating') {
+            setStatus('Downloading and flashing firmware...', false);
+          } else if (data.otaState === 'rebooting') {
+            setStatus('Restarting ESP...', false);
+          }
+        } catch (e) {
+          if (hasDisconnected) {
+            redirectHome();
+            return;
+          }
+        }
+        scheduleNext();
+      } else if (xhr.status === 404) {
+        redirectHome();
+      } else {
+        scheduleNext();
+      }
+    };
+
+    xhr.onerror = function() {
+      hasDisconnected = true;
+      setStatus('ESP is restarting... Waiting for device to come back online...', false);
+      scheduleNext();
+    };
+
+    xhr.ontimeout = function() {
+      hasDisconnected = true;
+      setStatus('ESP is restarting... Waiting for device to come back online...', false);
+      scheduleNext();
+    };
+
+    xhr.send();
+  }
+
+  setTimeout(pollStatus, pollIntervalMs);
+})";
+}
+
+std::string WebUiHelper::buildRebootHtml(const std::string &title,
+                                         const std::string &heading,
+                                         const std::string &message,
+                                         const std::string &bootId,
+                                         bool isPullUpdate)
+{
+    std::string extraInfo = isPullUpdate
+        ? "<p class='info'>Check Telnet log for real-time progress. This page will automatically return to the main page once the update and reboot are complete.</p>"
+        : "<p class='info'>This page will automatically return to the main page once the device is back online.</p>";
+
+    std::string hintText = isPullUpdate
+        ? "Still waiting for update and reboot. Check Telnet logs or return to the main page manually."
+        : "Taking longer than expected. If you changed Wi-Fi settings, reconnect to your network and open the device at its new IP address.";
+
+    std::string html = R"(<!DOCTYPE html><html><head><meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>)" + escapeHtml(title) + R"(</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #f4f6f8; margin: 0; padding: 20px; color: #333; }
+  .card { max-width: 500px; margin: 0 auto 20px auto; background: #fff; padding: 25px; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
+  h2 { margin-top: 0; color: #222; }
+  .info { font-size: 13px; color: #666; margin-top: 10px; }
+  .status-row { display: flex; align-items: center; gap: 12px; margin: 15px 0; }
+  .spinner { width: 22px; height: 22px; border: 3px solid #e0e0e0; border-top: 3px solid #0066cc; border-radius: 50%; animation: spin 1s linear infinite; flex-shrink: 0; }
+  @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+  a.btn { display: inline-block; margin-top: 15px; padding: 10px 16px; background: #0066cc; color: #fff; text-decoration: none; border-radius: 4px; font-size: 14px; }
+  a.btn:hover { background: #0052a3; }
+</style>
+</head><body>
+<div class='card'>
+  <h2>)" + escapeHtml(heading) + R"(</h2>
+  <div class='status-row'>
+    <div id='rebootSpinner' class='spinner'></div>
+    <p id='rebootStatus' style='margin:0;'>)" + escapeHtml(message) + R"(</p>
+  </div>
+  )" + extraInfo + R"(
+  <p id='rebootHint' class='info' style='display:none;'>)" + escapeHtml(hintText) + R"(</p>
+  <a class='btn' href='/'>Back to Main Page</a>
+</div>
+<script>
+)" + buildRebootPollScript() + R"(
+startRebootPolling(")" + escapeJson(bootId) + R"(", )" + (isPullUpdate ? "true" : "false") + R"();
+</script>
+</body></html>)";
+
+    return html;
+}
+
 std::string WebUiHelper::buildRootHtml(const ConfigManager &config,
                                        const std::string &versionStr,
                                        const std::string &buildInfo,
                                        const std::string &runningSlot,
-                                       const std::string &targetBinName)
+                                       const std::string &targetBinName,
+                                       const std::string &bootId)
 {
     std::string wifiPassPlaceholder = getPasswordPlaceholder(config.m_wifiPassword);
     std::string mqttPassPlaceholder = getPasswordPlaceholder(config.m_mqttPassword);
@@ -113,6 +352,8 @@ std::string WebUiHelper::buildRootHtml(const ConfigManager &config,
   button.secondary { background: #28a745; }
   button.secondary:hover { background: #218838; }
   .info { font-size: 13px; color: #666; margin-top: 5px; }
+  .spinner { width: 22px; height: 22px; border: 3px solid #e0e0e0; border-top: 3px solid #0066cc; border-radius: 50%; animation: spin 1s linear infinite; flex-shrink: 0; }
+  @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 </style>
 </head><body>
 <div class='card'>
@@ -192,6 +433,7 @@ std::string WebUiHelper::buildRootHtml(const ConfigManager &config,
 </div>
 
 <script>
+)" + buildRebootPollScript() + R"(
 function uploadFile() {
   const file = document.getElementById('fileInput').files[0];
   if (!file) return;
@@ -212,8 +454,18 @@ function uploadFile() {
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');
   xhr.onload = function() {
     if (xhr.status === 200) {
-      document.body.innerHTML = '<h2>Flash Successful!</h2><p>Rebooting in 5 seconds...</p>';
-      setTimeout(function() { window.location.href = '/'; }, 5000);
+      document.body.innerHTML =
+        "<div class='card'>" +
+        "<h2>Flash Successful!</h2>" +
+        "<div style='display:flex; align-items:center; gap:12px; margin:15px 0;'>" +
+        "<div id='rebootSpinner' class='spinner'></div>" +
+        "<p id='rebootStatus' style='margin:0;'>Rebooting ESP... Waiting for device to come back online.</p>" +
+        "</div>" +
+        "<p class='info'>This page will automatically return to the main page once the device is back online.</p>" +
+        "<p id='rebootHint' class='info' style='display:none;'>Taking longer than expected. If the IP address changed, open the device at its new address.</p>" +
+        "<p class='info' style='margin-top:15px;'><a href='/'>Back to Main Page</a></p>" +
+        "</div>";
+      startRebootPolling(")" + escapeJson(bootId) + R"(", false);
     } else {
       alert('Flash failed: ' + xhr.responseText);
     }
